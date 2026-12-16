@@ -1,4 +1,5 @@
 /* eslint-disable */
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { ImageResponse } from "next/og";
@@ -14,7 +15,10 @@ const WAVE_BARS = [
 ];
 
 export default async function OpenGraphImage() {
-  const fontsDir = path.join(process.cwd(), "src/app/fonts");
+  const localFonts = path.join(process.cwd(), "src/app/fonts");
+  const fontsDir = existsSync(localFonts)
+    ? localFonts
+    : path.join(process.cwd(), "apps/web/src/app/fonts");
   const [hostRegular, hostMedium, hostSemiBold, geistMono] = await Promise.all([
     readFile(path.join(fontsDir, "HostGrotesk-Regular.ttf")),
     readFile(path.join(fontsDir, "HostGrotesk-Medium.ttf")),
