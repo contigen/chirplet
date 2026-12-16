@@ -1,0 +1,27 @@
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+dist/
+*.tsbuildinfo
+next-env.d.ts
+
+# Rust / Soroban
+target/
+contracts/**/target/
+contracts/**/test_snapshots/
+
+# Local agent skill caches
+.agents/
+.claude/
+skills-lock.json
+
+# OS & logs
+.DS_Store
+*.log
+npm-debug.log*
