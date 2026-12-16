@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { Button } from "@/components/glaze/ui/button";
 import { Badge } from "@/components/glaze/ui/badge";
@@ -55,8 +56,13 @@ export function AppShell({ vaultContractId, children }: AppShellProps) {
       <header className="sticky top-0 z-(--z-sticky) border-b border-line-faint bg-page">
         <div className="mx-auto flex max-w-280 flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <div className="flex items-center gap-2.5">
-            <ChirpletLogo size={26} />
-            <span className="type-heading-sm text-text-1">Chirplet</span>
+            <Link
+              href="/"
+              className="inline-flex items-center gap-2.5 rounded-tag focus-ring"
+            >
+              <ChirpletLogo size={26} />
+              <span className="type-heading-sm text-text-1">Chirplet</span>
+            </Link>
             <Badge>STL1</Badge>
           </div>
 
