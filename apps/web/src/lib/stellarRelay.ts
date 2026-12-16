@@ -1,0 +1,380 @@
+import {
+  Address,
+  Contract,
+  Keypair,
+  Networks,
+  StrKey,
+  TransactionBuilder,
+  nativeToScVal,
+  rpc,
+  scValToNative,
+  xdr,
+} from "@stellar/stellar-sdk";
+import {
+  bytesToHex,
+  stroopsToTokens,
+  unpackPacket,
+  unitsToTokens,
+} from "@chirplet/protocol";
+
+export function getRelayEnv() {
+  const rpcUrl =
+    process.env.NEXT_PUBLIC_STELLAR_RPC_URL || "https://soroban-testnet.stellar.org";
+  const networkPassphrase =
+    process.env.NEXT_PUBLIC_STELLAR_NETWORK_PASSPHRASE || Networks.TESTNET;
+  const vaultContractId = process.env.NEXT_PUBLIC_VAULT_CONTRACT_ID || "";
+  const tokenContractId = process.env.NEXT_PUBLIC_TOKEN_CONTRACT_ID || "";
+  const relayerSecret = process.env.RELAYER_SECRET_KEY || "";
+
+  if (!vaultContractId) {
+    throw new Error(
+      "NEXT_PUBLIC_VAULT_CONTRACT_ID is not configured. Run `npm run deploy:testnet` first."
+    );
+  }
+  if (!relayerSecret) {
+    throw new Error(
+      "RELAYER_SECRET_KEY is not configured. Run `npm run deploy:testnet` first."
+    );
+  }
+
+  return {
+    rpcUrl,
+    networkPassphrase,
+    vaultContractId,
+    tokenContractId,
+    relayer: Keypair.fromSecret(relayerSecret),
+  };
+}
+
+export function deriveMuxedContractAddress(contractId: string, muxId: bigint): string {
+  const contractBytes = StrKey.decodeContract(contractId);
+  const buf = Buffer.alloc(40);
+  Buffer.from(contractBytes).copy(buf, 0);
+  buf.writeBigUInt64BE(muxId, 32);
+  return StrKey.encodeMuxedContract(buf);
+}
+
+async function readView<T>(
+  server: rpc.Server,
+  sourcePubKey: string,
+  networkPassphrase: string,
+  contractId: string,
+  method: string,
+  args: xdr.ScVal[]
+): Promise<T> {
+  const account = await server.getAccount(sourcePubKey);
+  const contract = new Contract(contractId);
+  const tx = new TransactionBuilder(account, {
+    fee: "100",
+    networkPassphrase,
+  })
+    .addOperation(contract.call(method, ...args))
+    .setTimeout(30)
+    .build();
+
+  const sim = await server.simulateTransaction(tx);
+  if (rpc.Api.isSimulationError(sim)) {
+    throw new Error(`Simulation failed (${method}): ${sim.error}`);
+  }
+  if (!sim.result) {
+    throw new Error(`Empty simulation result (${method})`);
+  }
+  return scValToNative(sim.result.retval) as T;
+}
+
+const VAULT_ERROR_MESSAGES: Record<number, string> = {
+  1: "Vault already initialized.",
+  2: "Vault not initialized.",
+  3: "Invalid mux_id (must be > 0).",
+  4: "Sub-account mux_id is already registered.",
+  5: "Sub-account mux_id not found on-chain.",
+  6: "Invalid amount.",
+  7: "Invalid 93-byte payload length.",
+  8: "On-chain CRC-16 checksum mismatch.",
+  9: "Unsupported operation code.",
+  10: "Intent expired (current ledger exceeded expiry_ledger).",
+  11: "Replay protection (InvalidNonce): this nonce was already settled or is out of sequence. Generate a new intent or click Sync Cache.",
+  12: "Insufficient sub-account balance.",
+  13: "Signature mismatch.",
+};
+
+function formatStellarError(err: unknown): Error {
+  const msg = err instanceof Error ? err.message : String(err);
+  const match = msg.match(/Error\(Contract,\s*#(\d+)\)/);
+  if (match) {
+    const code = Number(match[1]);
+    if (VAULT_ERROR_MESSAGES[code]) {
+      return new Error(`${VAULT_ERROR_MESSAGES[code]} [Contract #${code}]`);
+    }
+  }
+  return err instanceof Error ? err : new Error(msg);
+}
+
+async function submitContractCall(
+  server: rpc.Server,
+  relayer: Keypair,
+  networkPassphrase: string,
+  contractId: string,
+  method: string,
+  args: xdr.ScVal[]
+): Promise<string> {
+  try {
+    const account = await server.getAccount(relayer.publicKey());
+    const contract = new Contract(contractId);
+    const tx = new TransactionBuilder(account, {
+      fee: "100000",
+      networkPassphrase,
+    })
+      .addOperation(contract.call(method, ...args))
+      .setTimeout(60)
+      .build();
+
+    const prepared = await server.prepareTransaction(tx);
+    prepared.sign(relayer);
+
+    const sendRes = await server.sendTransaction(prepared);
+    if (sendRes.status === "ERROR") {
+      throw new Error(
+        `Stellar RPC rejected ${method}: ${JSON.stringify(sendRes.errorResult?.toXDR("base64"))}`
+      );
+    }
+
+    for (let i = 0; i < 40; i++) {
+      const status = await server.getTransaction(sendRes.hash);
+      if (status.status === rpc.Api.GetTransactionStatus.SUCCESS) {
+        return sendRes.hash;
+      }
+      if (status.status === rpc.Api.GetTransactionStatus.FAILED) {
+        throw new Error(`Transaction ${sendRes.hash} failed on-chain`);
+      }
+      await new Promise((r) => setTimeout(r, 1200));
+    }
+    throw new Error(`Timed out confirming transaction ${sendRes.hash}`);
+  } catch (err) {
+    throw formatStellarError(err);
+  }
+}
+
+export async function getSubAccountState(muxId: bigint) {
+  const { rpcUrl, networkPassphrase, vaultContractId, relayer } = getRelayEnv();
+  const server = new rpc.Server(rpcUrl);
+
+  const [latestLedger, balRaw, nonceRaw, pubkeyRaw] = await Promise.all([
+    server.getLatestLedger(),
+    readView<bigint | number>(
+      server,
+      relayer.publicKey(),
+      networkPassphrase,
+      vaultContractId,
+      "get_balance",
+      [nativeToScVal(muxId, { type: "u64" })]
+    ),
+    readView<number | bigint>(
+      server,
+      relayer.publicKey(),
+      networkPassphrase,
+      vaultContractId,
+      "get_nonce",
+      [nativeToScVal(muxId, { type: "u64" })]
+    ),
+    readView<Uint8Array | Buffer | null | undefined>(
+      server,
+      relayer.publicKey(),
+      networkPassphrase,
+      vaultContractId,
+      "get_pubkey",
+      [nativeToScVal(muxId, { type: "u64" })]
+    ),
+  ]);
+
+  const balanceStroops = BigInt(balRaw);
+  const pubkeyBytes = pubkeyRaw ? new Uint8Array(pubkeyRaw) : null;
+
+  return {
+    muxId: muxId.toString(),
+    muxedAddress: deriveMuxedContractAddress(vaultContractId, muxId),
+    balanceStroops: balanceStroops.toString(),
+    balanceTokens: stroopsToTokens(balanceStroops),
+    nonce: Number(nonceRaw),
+    registered: pubkeyBytes !== null,
+    pubkeyHex: pubkeyBytes ? bytesToHex(pubkeyBytes) : null,
+    latestLedger: latestLedger.sequence,
+    vaultContractId,
+  };
+}
+
+export async function registerSubAccountOnChain(
+  muxId: bigint,
+  pubkeyBytes: Uint8Array,
+  starterDepositTokens = 25
+) {
+  const { rpcUrl, networkPassphrase, vaultContractId, relayer } = getRelayEnv();
+  const server = new rpc.Server(rpcUrl);
+
+  const registerTxHash = await submitContractCall(
+    server,
+    relayer,
+    networkPassphrase,
+    vaultContractId,
+    "register_subaccount",
+    [
+      nativeToScVal(muxId, { type: "u64" }),
+      nativeToScVal(Buffer.from(pubkeyBytes), { type: "bytes" }),
+    ]
+  );
+
+  const muxedAddress = deriveMuxedContractAddress(vaultContractId, muxId);
+  let depositTxHash: string | null = null;
+
+  if (starterDepositTokens > 0) {
+    const amountStroops = BigInt(Math.round(starterDepositTokens * 10_000_000));
+    try {
+      depositTxHash = await submitContractCall(
+        server,
+        relayer,
+        networkPassphrase,
+        vaultContractId,
+        "deposit_muxed",
+        [
+          new Address(relayer.publicKey()).toScVal(),
+          Address.fromString(muxedAddress).toScVal(),
+          nativeToScVal(amountStroops, { type: "i128" }),
+        ]
+      );
+    } catch {
+      // Non-fatal if relayer demo treasury is depleted
+      depositTxHash = null;
+    }
+  }
+
+  const state = await getSubAccountState(muxId);
+  return {
+    registerTxHash,
+    depositTxHash,
+    explorerUrl: `https://stellar.expert/explorer/testnet/tx/${registerTxHash}`,
+    ...state,
+  };
+}
+
+export async function submitIntentPacket(rawPacket: Uint8Array) {
+  // Local CRC-16 validation gate before spending gas or hitting Stellar RPC
+  const decoded = unpackPacket(rawPacket);
+
+  const { rpcUrl, networkPassphrase, vaultContractId, relayer } = getRelayEnv();
+  const server = new rpc.Server(rpcUrl);
+
+  const txHash = await submitContractCall(
+    server,
+    relayer,
+    networkPassphrase,
+    vaultContractId,
+    "execute_intent",
+    [
+      new Address(relayer.publicKey()).toScVal(),
+      nativeToScVal(Buffer.from(decoded.raw), { type: "bytes" }),
+      nativeToScVal(Buffer.from(decoded.signature), { type: "bytes" }),
+    ]
+  );
+
+  const [senderState, recipientState] = await Promise.all([
+    getSubAccountState(decoded.header.senderMuxId),
+    getSubAccountState(decoded.header.recipientMuxId),
+  ]);
+
+  return {
+    txHash,
+    explorerUrl: `https://stellar.expert/explorer/testnet/tx/${txHash}`,
+    packet: {
+      versionOp: decoded.header.versionOp,
+      senderMuxId: decoded.header.senderMuxId.toString(),
+      recipientMuxId: decoded.header.recipientMuxId.toString(),
+      amountUnits: decoded.header.amountUnits,
+      amountTokens: unitsToTokens(decoded.header.amountUnits),
+      nonce: decoded.header.nonce,
+      expiryLedger: decoded.header.expiryLedger,
+      crc16: `0x${decoded.crc16.toString(16).padStart(4, "0")}`,
+      crcValid: decoded.crcValid,
+      signatureHex: bytesToHex(decoded.signature),
+      rawHex: bytesToHex(decoded.raw),
+    },
+    sender: senderState,
+    recipient: recipientState,
+  };
+}
+
+export async function depositToMuxedAccount(muxId: bigint, amountTokens: number) {
+  if (!Number.isFinite(amountTokens) || amountTokens <= 0 || amountTokens > 250) {
+    throw new Error("Deposit amount must be between 0.01 and 250 CHIRP.");
+  }
+
+  const { rpcUrl, networkPassphrase, vaultContractId, relayer } = getRelayEnv();
+  const server = new rpc.Server(rpcUrl);
+  const muxedAddress = deriveMuxedContractAddress(vaultContractId, muxId);
+  const amountStroops = BigInt(Math.round(amountTokens * 10_000_000));
+
+  const txHash = await submitContractCall(
+    server,
+    relayer,
+    networkPassphrase,
+    vaultContractId,
+    "deposit_muxed",
+    [
+      new Address(relayer.publicKey()).toScVal(),
+      Address.fromString(muxedAddress).toScVal(),
+      nativeToScVal(amountStroops, { type: "i128" }),
+    ]
+  );
+
+  const account = await getSubAccountState(muxId);
+  return {
+    txHash,
+    explorerUrl: `https://stellar.expert/explorer/testnet/tx/${txHash}`,
+    amountTokens: amountTokens.toFixed(2),
+    muxedAddress,
+    account,
+  };
+}
+
+export async function withdrawFromSubAccount(params: {
+  muxId: bigint;
+  destination: string;
+  amountStroops: bigint;
+  nonce: number;
+  expiryLedger: number;
+  signatureBytes: Uint8Array;
+}) {
+  if (!StrKey.isValidEd25519PublicKey(params.destination)) {
+    throw new Error("Destination must be a valid Stellar G... public key.");
+  }
+  if (params.signatureBytes.length !== 64) {
+    throw new Error("Withdrawal signature must be 64 bytes.");
+  }
+
+  const { rpcUrl, networkPassphrase, vaultContractId, relayer } = getRelayEnv();
+  const server = new rpc.Server(rpcUrl);
+
+  const txHash = await submitContractCall(
+    server,
+    relayer,
+    networkPassphrase,
+    vaultContractId,
+    "withdraw",
+    [
+      nativeToScVal(params.muxId, { type: "u64" }),
+      new Address(params.destination).toScVal(),
+      nativeToScVal(params.amountStroops, { type: "i128" }),
+      nativeToScVal(params.nonce, { type: "u32" }),
+      nativeToScVal(params.expiryLedger, { type: "u32" }),
+      nativeToScVal(Buffer.from(params.signatureBytes), { type: "bytes" }),
+    ]
+  );
+
+  const account = await getSubAccountState(params.muxId);
+  return {
+    txHash,
+    explorerUrl: `https://stellar.expert/explorer/testnet/tx/${txHash}`,
+    destination: params.destination,
+    amountTokens: stroopsToTokens(params.amountStroops),
+    account,
+  };
+}
