@@ -184,6 +184,13 @@ function ClaimAudioContent() {
     }
   };
 
+  const formatClaimAmount = (units: number) => {
+    const raw = unitsToTokens(units); // e.g. "12.500" or "12.499"
+    return raw.endsWith("0") ? raw.slice(0, -1) : raw;
+  };
+
+  const formattedAmount = packet ? formatClaimAmount(packet.header.amountUnits) : "0.00";
+
   const stageState = claimed
     ? "settled"
     : playing || claiming
@@ -240,9 +247,7 @@ function ClaimAudioContent() {
                   <div>
                     <div className="type-caption text-text-2">Signed payment note</div>
                     <div className="data mt-0.5 flex items-baseline gap-2">
-                      <span className="type-title text-text-1">
-                        {unitsToTokens(packet.header.amountUnits)}
-                      </span>
+                      <span className="type-title text-text-1">{formattedAmount}</span>
                       <span className="type-label text-ok-text">CHIRP</span>
                     </div>
                   </div>
@@ -264,20 +269,22 @@ function ClaimAudioContent() {
                         Nonce {packet.header.nonce} · Ledger {packet.header.expiryLedger}
                       </DataListValue>
                     </DataListItem>
+                    <DataListItem>
+                      <DataListLabel>Relayer fee</DataListLabel>
+                      <DataListValue>0.001 CHIRP</DataListValue>
+                    </DataListItem>
                   </DataList>
                 </Panel>
 
-                <CardFooter>
-                  <CardMeta>
-                    {claimed ? "Funds credited" : "0.001 CHIRP fee"}
-                  </CardMeta>
+                <CardFooter className="flex-wrap">
                   <Button variant="secondary" size="sm" onClick={togglePlay}>
                     <Icon icon={playing ? Stop : Play} size={12} />
                     {playing ? "Stop" : "Listen"}
                   </Button>
                   <Button
                     variant="secondary"
-                    size="sm"
+                    size="icon-sm"
+                    aria-label="Download WAV audio note"
                     onClick={() =>
                       downloadPacketWav(
                         packet.raw,
@@ -286,7 +293,6 @@ function ClaimAudioContent() {
                     }
                   >
                     <Icon icon={Download} size={12} />
-                    WAV
                   </Button>
                   <Button
                     variant="confirm"
@@ -296,9 +302,7 @@ function ClaimAudioContent() {
                     onClick={handleClaimOnStellar}
                   >
                     <Icon icon={Check} size={12} />
-                    {claimed
-                      ? "Claimed"
-                      : `Claim ${unitsToTokens(packet.header.amountUnits)} CHIRP`}
+                    {claimed ? "Claimed" : `Claim ${formattedAmount} CHIRP`}
                   </Button>
                 </CardFooter>
               </>

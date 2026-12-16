@@ -192,6 +192,11 @@ export function RelayBridgePane({
     try {
       const handle = await startMicFskListener(
         (decoded) => {
+          // Stop listening automatically once a valid FSK packet is captured
+          micRef.current?.stop();
+          micRef.current = null;
+          setMicActive(false);
+          setTelemetry(null);
           onSubmitPacketBytes(decoded.packet, "FSK microphone");
         },
         (t) => setTelemetry(t),
