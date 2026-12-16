@@ -1,20 +1,28 @@
 import type { Metadata } from "next";
-import { Host_Grotesk, JetBrains_Mono } from "next/font/google";
+import localFont from "next/font/local";
 import "./globals.css";
 import "@/components/glaze/styles.css";
 import { GlazePortalProvider } from "@/lib/glaze/portal";
 import { Toaster } from "@/components/glaze/ui/toast";
 
-const hostGrotesk = Host_Grotesk({
-  subsets: ["latin"],
+const hostGrotesk = localFont({
+  src: [
+    { path: "./fonts/HostGrotesk-Regular.ttf", weight: "400", style: "normal" },
+    { path: "./fonts/HostGrotesk-Medium.ttf", weight: "500", style: "normal" },
+    { path: "./fonts/HostGrotesk-SemiBold.ttf", weight: "600", style: "normal" },
+  ],
   variable: "--font-host-grotesk",
-  weight: ["400", "500", "600"],
+  display: "swap",
 });
 
-const jetbrainsMono = JetBrains_Mono({
-  subsets: ["latin"],
-  variable: "--font-jetbrains-mono",
-  weight: ["400", "500", "600"],
+const geistMono = localFont({
+  src: [
+    { path: "./fonts/GeistMono-Medium.ttf", weight: "400", style: "normal" },
+    { path: "./fonts/GeistMono-Medium.ttf", weight: "500", style: "normal" },
+    { path: "./fonts/GeistMono-Medium.ttf", weight: "600", style: "normal" },
+  ],
+  variable: "--font-geist-mono",
+  display: "swap",
 });
 
 export const metadata: Metadata = {
@@ -40,7 +48,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html
       lang="en"
       data-theme="dark"
-      className={`${hostGrotesk.variable} ${jetbrainsMono.variable}`}
+      className={`${hostGrotesk.variable} ${geistMono.variable}`}
     >
       <body className="glaze">
         <GlazePortalProvider>
