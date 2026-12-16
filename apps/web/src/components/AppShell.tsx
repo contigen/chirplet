@@ -58,7 +58,7 @@ export function AppShell({ vaultContractId, children }: AppShellProps) {
           <div className="flex items-center gap-2.5">
             <Link
               href="/"
-              className="inline-flex items-center gap-2.5 rounded-tag focus-ring"
+              className="inline-flex items-center gap-2.5 rounded-tag"
             >
               <ChirpletLogo size={26} />
               <span className="type-heading-sm text-text-1">Chirplet</span>
