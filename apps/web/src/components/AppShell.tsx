@@ -36,16 +36,19 @@ export function AppShell({ vaultContractId, children }: AppShellProps) {
   };
 
   const currentMode =
-    pathname === "/phone"
+    pathname === "/studio"
+      ? "studio"
+      : pathname === "/phone"
       ? "phone"
       : pathname === "/relay"
       ? "relay"
       : pathname === "/claim"
       ? "claim"
-      : "studio";
+      : "home";
 
   const handleModeChange = (value: string) => {
-    if (value === "phone") router.push("/phone");
+    if (value === "studio") router.push("/studio");
+    else if (value === "phone") router.push("/phone");
     else if (value === "relay") router.push("/relay");
     else if (value === "claim") router.push("/claim");
     else router.push("/");
@@ -72,10 +75,11 @@ export function AppShell({ vaultContractId, children }: AppShellProps) {
             value={currentMode}
             onValueChange={handleModeChange}
           >
+            <SegmentedControlItem value="home">Overview</SegmentedControlItem>
             <SegmentedControlItem value="studio">Studio</SegmentedControlItem>
             <SegmentedControlItem value="phone">Phone</SegmentedControlItem>
             <SegmentedControlItem value="relay">Relay</SegmentedControlItem>
-            <SegmentedControlItem value="claim">Claim audio</SegmentedControlItem>
+            <SegmentedControlItem value="claim">Claim</SegmentedControlItem>
           </SegmentedControl>
 
           <div className="flex items-center gap-2">
@@ -113,9 +117,9 @@ export function AppShell({ vaultContractId, children }: AppShellProps) {
         <div className="mx-auto flex max-w-280 flex-col gap-1 px-4 py-3 type-caption text-text-2 sm:flex-row sm:items-center sm:justify-between sm:px-6">
           <p>
             Live on-chain: Soroban v30 vault, CAP-0084 muxed deposits, Ed25519 verification,
-            CRC-16 gate, and FSK audio modem.
+            RS(109,93) FEC, Two-Way ACK, and Twilio/Africa&apos;s Talking TwiML SMS webhook.
           </p>
-          <p>Locally simulated: GSM SMS gateway and PSTN voice channel.</p>
+          <p>Locally simulated: live carrier SMSC and cellular PSTN voice call.</p>
         </div>
       </footer>
     </div>

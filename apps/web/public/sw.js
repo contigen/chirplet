@@ -1,5 +1,5 @@
-const CACHE_NAME = "chirplet-offline-v2";
-const PRECACHE_URLS = ["/phone", "/", "/relay", "/claim", "/manifest.json", "/icon.svg"];
+const CACHE_NAME = "chirplet-offline-v3";
+const PRECACHE_URLS = ["/phone", "/studio", "/", "/relay", "/claim", "/manifest.json", "/icon.svg"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

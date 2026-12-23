@@ -1,5 +1,5 @@
-import { ChirpletWorkspace } from "@/components/ChirpletWorkspace";
+import { LandingPage } from "@/components/LandingPage";
 
 export default function HomePage() {
-  return <ChirpletWorkspace mode="studio" />;
+  return <LandingPage />;
 }
