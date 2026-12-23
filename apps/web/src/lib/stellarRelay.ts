@@ -449,3 +449,117 @@ export async function withdrawFromSubAccount(params: {
     account,
   };
 }
+
+export async function getRelayerStats() {
+  const { rpcUrl, networkPassphrase, vaultContractId, tokenContractId, relayer } = getRelayEnv();
+  const server = new rpc.Server(rpcUrl);
+
+  let balanceStroops = 0n;
+  if (tokenContractId) {
+    try {
+      const rawBal = await readView<bigint | number>(
+        server,
+        relayer.publicKey(),
+        networkPassphrase,
+        tokenContractId,
+        "balance",
+        [new Address(relayer.publicKey()).toScVal()]
+      );
+      balanceStroops = BigInt(rawBal);
+    } catch {
+      balanceStroops = 0n;
+    }
+  }
+
+  return {
+    relayerPublicKey: relayer.publicKey(),
+    vaultContractId,
+    tokenContractId,
+    feePerIntentTokens: "0.001",
+    balanceStroops: balanceStroops.toString(),
+    balanceTokens: stroopsToTokens(balanceStroops),
+  };
+}
+
+export async function prepareExternalMuxedDeposit(params: {
+  fromPublicKey: string;
+  muxId: bigint;
+  amountTokens: number;
+}) {
+  if (!StrKey.isValidEd25519PublicKey(params.fromPublicKey)) {
+    throw new Error("Freighter source address must be a valid Stellar G... public key.");
+  }
+  if (!Number.isFinite(params.amountTokens) || params.amountTokens <= 0 || params.amountTokens > 10_000) {
+    throw new Error("Deposit amount must be between 0.01 and 10,000 CHIRP.");
+  }
+
+  const { rpcUrl, networkPassphrase, vaultContractId } = getRelayEnv();
+  const server = new rpc.Server(rpcUrl);
+  const muxedAddress = deriveMuxedContractAddress(vaultContractId, params.muxId);
+  const amountStroops = BigInt(Math.round(params.amountTokens * 10_000_000));
+
+  try {
+    const account = await server.getAccount(params.fromPublicKey);
+    const contract = new Contract(vaultContractId);
+    const tx = new TransactionBuilder(account, {
+      fee: "100000",
+      networkPassphrase,
+    })
+      .addOperation(
+        contract.call(
+          "deposit_muxed",
+          new Address(params.fromPublicKey).toScVal(),
+          Address.fromString(muxedAddress).toScVal(),
+          nativeToScVal(amountStroops, { type: "i128" })
+        )
+      )
+      .setTimeout(120)
+      .build();
+
+    const prepared = await server.prepareTransaction(tx);
+    return {
+      xdr: prepared.toXDR(),
+      networkPassphrase,
+      muxedAddress,
+      amountTokens: params.amountTokens.toFixed(2),
+    };
+  } catch (err) {
+    throw formatStellarError(err);
+  }
+}
+
+export async function submitSignedExternalTx(signedXdr: string, muxId?: bigint) {
+  const { rpcUrl, networkPassphrase } = getRelayEnv();
+  const server = new rpc.Server(rpcUrl);
+
+  try {
+    const parsed = TransactionBuilder.fromXDR(signedXdr, networkPassphrase);
+    const sendRes = await server.sendTransaction(parsed);
+    if (sendRes.status === "ERROR") {
+      throw new Error(
+        `Stellar RPC rejected Freighter transaction: ${JSON.stringify(
+          sendRes.errorResult?.toXDR("base64")
+        )}`
+      );
+    }
+
+    for (let i = 0; i < 40; i++) {
+      const status = await server.getTransaction(sendRes.hash);
+      if (status.status === rpc.Api.GetTransactionStatus.SUCCESS) {
+        const account = muxId !== undefined ? await getSubAccountState(muxId) : null;
+        return {
+          txHash: sendRes.hash,
+          explorerUrl: `https://stellar.expert/explorer/testnet/tx/${sendRes.hash}`,
+          account,
+        };
+      }
+      if (status.status === rpc.Api.GetTransactionStatus.FAILED) {
+        throw new Error(`Freighter transaction ${sendRes.hash} failed on-chain`);
+      }
+      await new Promise((r) => setTimeout(r, 1200));
+    }
+    throw new Error(`Timed out confirming Freighter transaction ${sendRes.hash}`);
+  } catch (err) {
+    throw formatStellarError(err);
+  }
+}
