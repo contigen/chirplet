@@ -3,7 +3,7 @@
 use ed25519_dalek::{Signer, SigningKey};
 use soroban_sdk::{
     testutils::{Address as _, Ledger as _},
-    token, Address, Bytes, BytesN, Env, MuxedAddress,
+    token, Address, Bytes, BytesN, Env, MuxedAddress, Vec,
 };
 
 use crate::{
@@ -245,4 +245,84 @@ fn test_withdraw_to_destination_address() {
     assert_eq!(client.get_balance(&1001), 700_000_000);
     assert_eq!(client.get_nonce(&1001), 1);
     assert_eq!(token_client.balance(&destination), withdraw_amount);
+}
+
+#[test]
+fn test_execute_batch_three_sequential_payments() {
+    let (env, client, contract_id, token_client, token_admin, admin, relayer) = setup_vault();
+
+    let alice_sk = SigningKey::from_bytes(&[77u8; 32]);
+    let alice_pk = BytesN::from_array(&env, &alice_sk.verifying_key().to_bytes());
+    let bob_sk = SigningKey::from_bytes(&[88u8; 32]);
+    let bob_pk = BytesN::from_array(&env, &bob_sk.verifying_key().to_bytes());
+
+    client.register_subaccount(&1001, &alice_pk);
+    client.register_subaccount(&2002, &bob_pk);
+
+    let alice_muxed = client.get_muxed_address(&1001);
+    token_admin.mint(&admin, &2_000_000_000);
+    client.deposit_muxed(&admin, &alice_muxed, &2_000_000_000);
+
+    let i1 = build_signed_packet(&env, &contract_id, &alice_sk, 1001, 2002, 5_000, 1, 1000);
+    let i2 = build_signed_packet(&env, &contract_id, &alice_sk, 1001, 2002, 7_500, 2, 1000);
+    let i3 = build_signed_packet(&env, &contract_id, &alice_sk, 1001, 2002, 2_500, 3, 1000);
+
+    let mut batch = Vec::new(&env);
+    batch.push_back(i1);
+    batch.push_back(i2);
+    batch.push_back(i3);
+
+    let total_credited = client.execute_batch(&relayer, &batch);
+    // 50_000_000 + 75_000_000 + 25_000_000 = 150_000_000 minus 3 * 10_000 relayer fees
+    assert_eq!(total_credited, 150_000_000 - 30_000);
+    assert_eq!(client.get_balance(&1001), 2_000_000_000 - 150_000_000);
+    assert_eq!(client.get_balance(&2002), 150_000_000 - 30_000);
+    assert_eq!(client.get_nonce(&1001), 3);
+    assert_eq!(token_client.balance(&relayer), 30_000);
+}
+
+#[test]
+#[should_panic]
+fn test_execute_batch_reverts_on_stale_nonce() {
+    let (env, client, contract_id, _token_client, token_admin, admin, relayer) = setup_vault();
+
+    let alice_sk = SigningKey::from_bytes(&[71u8; 32]);
+    let alice_pk = BytesN::from_array(&env, &alice_sk.verifying_key().to_bytes());
+    client.register_subaccount(&1001, &alice_pk);
+
+    let alice_muxed = client.get_muxed_address(&1001);
+    token_admin.mint(&admin, &1_000_000_000);
+    client.deposit_muxed(&admin, &alice_muxed, &1_000_000_000);
+
+    let i1 = build_signed_packet(&env, &contract_id, &alice_sk, 1001, 2002, 1_000, 1, 1000);
+    // Stale/duplicate nonce 1 in second slot must revert the entire batch
+    let i2_bad = build_signed_packet(&env, &contract_id, &alice_sk, 1001, 2002, 1_000, 1, 1000);
+
+    let mut batch = Vec::new(&env);
+    batch.push_back(i1);
+    batch.push_back(i2_bad);
+    client.execute_batch(&relayer, &batch);
+}
+
+#[test]
+#[should_panic]
+fn test_execute_batch_reverts_on_invalid_signature() {
+    let (env, client, contract_id, _token_client, token_admin, admin, relayer) = setup_vault();
+
+    let alice_sk = SigningKey::from_bytes(&[72u8; 32]);
+    let attacker_sk = SigningKey::from_bytes(&[92u8; 32]);
+    let alice_pk = BytesN::from_array(&env, &alice_sk.verifying_key().to_bytes());
+    client.register_subaccount(&1001, &alice_pk);
+
+    let alice_muxed = client.get_muxed_address(&1001);
+    token_admin.mint(&admin, &1_000_000_000);
+    client.deposit_muxed(&admin, &alice_muxed, &1_000_000_000);
+
+    let i1 = build_signed_packet(&env, &contract_id, &alice_sk, 1001, 2002, 1_000, 1, 1000);
+    let i2_bad = build_signed_packet(&env, &contract_id, &attacker_sk, 1001, 2002, 1_000, 2, 1000);
+
+    let mut batch = Vec::new(&env);
+    batch.push_back(i1);
+    batch.push_back(i2_bad);
+    client.execute_batch(&relayer, &batch);
 }

@@ -4,7 +4,7 @@ pub mod codec;
 
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, token, Address, Bytes,
-    BytesN, Env, MuxedAddress,
+    BytesN, Env, MuxedAddress, Vec,
 };
 
 use crate::codec::{
@@ -42,6 +42,7 @@ pub enum VaultError {
     InvalidNonce = 11,
     InsufficientBalance = 12,
     SignatureMismatch = 13,
+    EmptyBatch = 14,
 }
 
 #[contractevent(topics = ["chirplet", "settled"])]
@@ -52,6 +53,14 @@ pub struct IntentSettledEvent {
     pub amount_stroops: i128,
     pub relayer_fee: i128,
     pub nonce: u32,
+    pub relayer: Address,
+}
+
+#[contractevent(topics = ["chirplet", "batch_settled"])]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchSettledEvent {
+    pub count: u32,
+    pub total_settled_stroops: i128,
     pub relayer: Address,
 }
 
@@ -139,14 +148,51 @@ impl ChirpletVault {
         payload: Bytes,
         signature: BytesN<64>,
     ) -> Result<i128, VaultError> {
+        Self::settle_single_intent(&env, &relayer, &payload, &signature)
+    }
+
+    pub fn execute_batch(
+        env: Env,
+        relayer: Address,
+        intents: Vec<(Bytes, BytesN<64>)>,
+    ) -> Result<i128, VaultError> {
+        let count = intents.len();
+        if count == 0 {
+            return Err(VaultError::EmptyBatch);
+        }
+
+        let mut total_settled_stroops: i128 = 0;
+        for (payload, signature) in intents.iter() {
+            let credited = Self::settle_single_intent(&env, &relayer, &payload, &signature)?;
+            total_settled_stroops = total_settled_stroops
+                .checked_add(credited)
+                .ok_or(VaultError::InvalidAmount)?;
+        }
+
+        BatchSettledEvent {
+            count,
+            total_settled_stroops,
+            relayer,
+        }
+        .publish(&env);
+
+        Ok(total_settled_stroops)
+    }
+
+    fn settle_single_intent(
+        env: &Env,
+        relayer: &Address,
+        payload: &Bytes,
+        signature: &BytesN<64>,
+    ) -> Result<i128, VaultError> {
         if payload.len() != PACKET_LENGTH {
             return Err(VaultError::InvalidPayloadLength);
         }
-        if !verify_packet_crc(&payload) {
+        if !verify_packet_crc(payload) {
             return Err(VaultError::InvalidCrc);
         }
 
-        let header = unpack_header(&payload).ok_or(VaultError::InvalidPayloadLength)?;
+        let header = unpack_header(payload).ok_or(VaultError::InvalidPayloadLength)?;
         if header.version_op != OP_INTERNAL_TRANSFER {
             return Err(VaultError::UnsupportedOp);
         }
@@ -186,10 +232,10 @@ impl ChirpletVault {
             .persistent()
             .get(&DataKey::SubAccountKey(header.sender_mux_id))
             .ok_or(VaultError::SubAccountNotFound)?;
-        let digest = canonical_intent_digest(&env, &payload);
-        let digest_bytes = Bytes::from_slice(&env, &digest.to_array());
+        let digest = canonical_intent_digest(env, payload);
+        let digest_bytes = Bytes::from_slice(env, &digest.to_array());
         env.crypto()
-            .ed25519_verify(&pubkey, &digest_bytes, &signature);
+            .ed25519_verify(&pubkey, &digest_bytes, signature);
 
         // Compute amounts and update sub-account balances
         let amount_stroops = (header.amount_units as i128) * STROOPS_PER_UNIT;
@@ -237,8 +283,8 @@ impl ChirpletVault {
                 .instance()
                 .get(&DataKey::Token)
                 .ok_or(VaultError::NotInitialized)?;
-            let token_client = token::Client::new(&env, &token_addr);
-            token_client.transfer(&env.current_contract_address(), &relayer, &relayer_fee);
+            let token_client = token::Client::new(env, &token_addr);
+            token_client.transfer(&env.current_contract_address(), relayer, &relayer_fee);
         }
 
         IntentSettledEvent {
@@ -247,9 +293,9 @@ impl ChirpletVault {
             amount_stroops,
             relayer_fee,
             nonce: expected_nonce,
-            relayer,
+            relayer: relayer.clone(),
         }
-        .publish(&env);
+        .publish(env);
 
         Ok(recipient_credit)
     }
