@@ -241,7 +241,12 @@ function ClaimAudioContent() {
                         ? "Ready to claim"
                         : "Corrupted packet"}
                     </Status>
-                    <Badge>93B FSK note</Badge>
+                    <div className="flex items-center gap-1.5">
+                      {packet.correctedBytes && packet.correctedBytes > 0 ? (
+                        <Badge variant="ok">Healed {packet.correctedBytes}/8B</Badge>
+                      ) : null}
+                      <Badge>{packet.fecProtected ? "109B RS-FEC" : "93B FSK note"}</Badge>
+                    </div>
                   </div>
 
                   <div>

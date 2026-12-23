@@ -7,10 +7,13 @@ import {
   FSK_FREQ_ZERO,
   bytesToHex,
   decodeWavPcm16,
+  demodulateAckFsk,
   demodulateFsk,
   encodeWavPcm16,
   goertzelPower,
+  modulateAckFsk,
   modulateFsk,
+  type AckDemodulateResult,
   type FskDemodulateResult,
 } from "@chirplet/protocol";
 
@@ -31,14 +34,20 @@ export interface MicTelemetry {
 
 /**
  * Generates and downloads a portable 16-bit mono .wav file containing the FSK chirp.
+ * Defaults to RS(109,93) FEC when `fec` is true (or packet is already 109 bytes).
  */
-export function downloadPacketWav(packet: Uint8Array, filename: string): void {
+export function downloadPacketWav(
+  packet: Uint8Array,
+  filename: string,
+  options: { fec?: boolean } = { fec: true }
+): void {
   const pcm = modulateFsk(packet, {
     sampleRate: FSK_DEFAULT_SAMPLE_RATE,
     baudRate: FSK_BAUD_RATE,
     freqZero: FSK_FREQ_ZERO,
     freqOne: FSK_FREQ_ONE,
     amplitude: 0.85,
+    fec: options.fec,
   });
   const wavBytes = encodeWavPcm16(pcm, FSK_DEFAULT_SAMPLE_RATE);
   const blob = new Blob([new Uint8Array(wavBytes)], { type: "audio/wav" });
@@ -53,7 +62,7 @@ export function downloadPacketWav(packet: Uint8Array, filename: string): void {
 }
 
 /**
- * Decodes an uploaded .wav file and runs the Goertzel FSK demodulator on it.
+ * Decodes an uploaded .wav file and runs the Goertzel FSK demodulator (auto-detecting 93B raw vs 109B RS-FEC).
  */
 export async function demodulateWavFile(file: File): Promise<FskDemodulateResult> {
   const buf = await file.arrayBuffer();
@@ -66,20 +75,20 @@ export async function demodulateWavFile(file: File): Promise<FskDemodulateResult
   });
   if (!result) {
     throw new Error(
-      "No valid 93-byte Chirplet FSK frame found in this WAV file (preamble 0xAA555D or CRC-16 failed)."
+      "No valid Chirplet FSK frame found in this WAV file (preamble 0xAA555D/0xAA556D or CRC-16 failed)."
     );
   }
   return result;
 }
 
 /**
- * Plays a 93-byte Chirplet packet over the device speakers using Web Audio API.
- * Explicitly resumes AudioContext for Safari/iOS unlock and applies soft fades.
+ * Plays a 93-byte (raw) or 109-byte (RS-FEC) Chirplet packet over the device speakers.
  */
 export function playFskChirp(
   packet: Uint8Array,
   onVisualizerFrame?: (freqBins: Uint8Array, progress: number) => void,
-  onEnded?: () => void
+  onEnded?: () => void,
+  options: { fec?: boolean } = { fec: true }
 ): ChirpPlaybackHandle {
   const AudioCtx =
     window.AudioContext ||
@@ -96,6 +105,7 @@ export function playFskChirp(
     freqZero: FSK_FREQ_ZERO,
     freqOne: FSK_FREQ_ONE,
     amplitude: 0.82,
+    fec: options.fec,
   });
 
   const buffer = ctx.createBuffer(1, pcm.length, sampleRate);
@@ -153,16 +163,73 @@ export function playFskChirp(
   };
 }
 
+/**
+ * Plays a compact 14-byte Two-Way Acoustic ACK chirp (~1.0s @ 150 bps) after settlement.
+ */
+export function playAckChirp(
+  ackBytes: Uint8Array,
+  onEnded?: () => void
+): ChirpPlaybackHandle {
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  const ctx = new AudioCtx();
+  if (ctx.state === "suspended") {
+    ctx.resume().catch(() => {});
+  }
+  const sampleRate = ctx.sampleRate;
+
+  const pcm = modulateAckFsk(ackBytes, {
+    sampleRate,
+    baudRate: FSK_BAUD_RATE,
+    freqZero: FSK_FREQ_ZERO,
+    freqOne: FSK_FREQ_ONE,
+    amplitude: 0.82,
+  });
+
+  const buffer = ctx.createBuffer(1, pcm.length, sampleRate);
+  buffer.copyToChannel(new Float32Array(pcm), 0);
+
+  const source = ctx.createBufferSource();
+  source.buffer = buffer;
+  source.connect(ctx.destination);
+
+  const durationSec = pcm.length / sampleRate;
+  let stopped = false;
+
+  source.onended = () => {
+    if (stopped) return;
+    stopped = true;
+    ctx.close().catch(() => {});
+    onEnded?.();
+  };
+
+  source.start();
+
+  return {
+    pcm,
+    sampleRate,
+    durationSec,
+    stop: () => {
+      if (stopped) return;
+      stopped = true;
+      try {
+        source.stop();
+      } catch {
+        // ignore
+      }
+      ctx.close().catch(() => {});
+      onEnded?.();
+    },
+  };
+}
+
 export interface MicListenerHandle {
   stop: () => void;
 }
 
 /**
- * Real-world over-the-air microphone FSK listener:
- * - Zero acoustic feedback (routes ScriptProcessor through gain=0 mute node)
- * - Zero-allocation circular PCM ring buffer (10s capacity)
- * - Energy-gated Goertzel demodulation (only scans when FSK tone energy is present)
- * - Deduplicates decoded packets so a single over-the-air chirp relays exactly once
+ * Real-world over-the-air microphone FSK listener for payment packets (auto-detects 93B raw & 109B RS-FEC).
  */
 export async function startMicFskListener(
   onPacketDecoded: (result: FskDemodulateResult) => void,
@@ -188,7 +255,6 @@ export async function startMicFskListener(
   const sampleRate = ctx.sampleRate;
   const source = ctx.createMediaStreamSource(stream);
 
-  // Bandpass filter (900 Hz - 2200 Hz) strips low-frequency room rumble/hum and high-frequency hiss
   const highpass = ctx.createBiquadFilter();
   highpass.type = "highpass";
   highpass.frequency.value = 850;
@@ -200,12 +266,11 @@ export async function startMicFskListener(
   lowpass.Q.value = 0.7;
 
   const processor = ctx.createScriptProcessor(4096, 1, 1);
-  // Mute node prevents microphone audio from playing back through speakers (eliminates feedback/echo)
   const muteGain = ctx.createGain();
   muteGain.gain.value = 0;
 
-  // Fixed-size 10-second circular ring buffer (zero per-frame allocations)
-  const ringCapacity = Math.ceil(sampleRate * 10);
+  // Fixed-size 11-second circular ring buffer (fits full 109B RS-FEC chirp + slack)
+  const ringCapacity = Math.ceil(sampleRate * 11);
   const ringBuf = new Float32Array(ringCapacity);
   let writePos = 0;
   let totalWritten = 0;
@@ -265,9 +330,8 @@ export async function startMicFskListener(
     return out;
   };
 
-  // Scan every 900ms once >= 5.3s of audio has accumulated and FSK tone energy was seen
   const interval = window.setInterval(() => {
-    if (!active || totalWritten < sampleRate * 5.3 || recentPeakToneEnergy < 0.01) return;
+    if (!active || totalWritten < sampleRate * 5.2 || recentPeakToneEnergy < 0.01) return;
     try {
       const linear = linearizeRing();
       const decoded = demodulateFsk(linear, {
@@ -279,7 +343,6 @@ export async function startMicFskListener(
       if (decoded) {
         const hex = bytesToHex(decoded.packet);
         const now = Date.now();
-        // Reset ring and deduplicate identical packet within 8 seconds
         totalWritten = 0;
         writePos = 0;
         recentPeakToneEnergy = 0;
@@ -308,4 +371,112 @@ export async function startMicFskListener(
       ctx.close().catch(() => {});
     },
   };
+}
+
+/**
+ * Listens via the phone microphone for a 14-byte Two-Way Acoustic ACK (0xAA 0x55 0x0E)
+ * for up to `timeoutMs` (default 12 seconds), auto-closing once matched or timed out.
+ */
+export async function startAckMicListener(
+  onAckDecoded: (result: AckDemodulateResult) => void,
+  options: { timeoutMs?: number; onTimeout?: () => void } = {}
+): Promise<MicListenerHandle> {
+  const timeoutMs = options.timeoutMs ?? 12_000;
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: {
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+      channelCount: 1,
+    },
+  });
+
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  const ctx = new AudioCtx();
+  if (ctx.state === "suspended") {
+    await ctx.resume();
+  }
+  const sampleRate = ctx.sampleRate;
+  const source = ctx.createMediaStreamSource(stream);
+
+  const highpass = ctx.createBiquadFilter();
+  highpass.type = "highpass";
+  highpass.frequency.value = 850;
+
+  const lowpass = ctx.createBiquadFilter();
+  lowpass.type = "lowpass";
+  lowpass.frequency.value = 2300;
+
+  const processor = ctx.createScriptProcessor(2048, 1, 1);
+  const muteGain = ctx.createGain();
+  muteGain.gain.value = 0;
+
+  const ringCapacity = Math.ceil(sampleRate * 4);
+  const ringBuf = new Float32Array(ringCapacity);
+  let writePos = 0;
+  let totalWritten = 0;
+  let active = true;
+
+  processor.onaudioprocess = (ev) => {
+    if (!active) return;
+    const chunk = ev.inputBuffer.getChannelData(0);
+    for (let i = 0; i < chunk.length; i++) {
+      ringBuf[writePos] = chunk[i];
+      writePos++;
+      if (writePos >= ringCapacity) writePos = 0;
+    }
+    totalWritten = Math.min(ringCapacity, totalWritten + chunk.length);
+  };
+
+  source.connect(highpass);
+  highpass.connect(lowpass);
+  lowpass.connect(processor);
+  processor.connect(muteGain);
+  muteGain.connect(ctx.destination);
+
+  const cleanup = () => {
+    if (!active) return;
+    active = false;
+    window.clearInterval(interval);
+    window.clearTimeout(timer);
+    muteGain.disconnect();
+    processor.disconnect();
+    lowpass.disconnect();
+    highpass.disconnect();
+    source.disconnect();
+    stream.getTracks().forEach((t) => t.stop());
+    ctx.close().catch(() => {});
+  };
+
+  const interval = window.setInterval(() => {
+    if (!active || totalWritten < sampleRate * 0.95) return;
+    const linear = new Float32Array(totalWritten);
+    if (totalWritten < ringCapacity) {
+      linear.set(ringBuf.subarray(0, totalWritten), 0);
+    } else {
+      const tailLen = ringCapacity - writePos;
+      linear.set(ringBuf.subarray(writePos), 0);
+      linear.set(ringBuf.subarray(0, writePos), tailLen);
+    }
+    const decoded = demodulateAckFsk(linear, {
+      sampleRate,
+      baudRate: FSK_BAUD_RATE,
+      freqZero: FSK_FREQ_ZERO,
+      freqOne: FSK_FREQ_ONE,
+    });
+    if (decoded) {
+      cleanup();
+      onAckDecoded(decoded);
+    }
+  }, 450);
+
+  const timer = window.setTimeout(() => {
+    if (!active) return;
+    cleanup();
+    options.onTimeout?.();
+  }, timeoutMs);
+
+  return { stop: cleanup };
 }

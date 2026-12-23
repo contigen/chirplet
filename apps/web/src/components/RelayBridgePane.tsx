@@ -59,6 +59,7 @@ import {
   MicrophoneOff,
   Retry,
   Send,
+  Sparkle,
   TrashCan,
   Warning,
 } from "@/components/glaze/icon";
@@ -69,7 +70,7 @@ import {
   type MicTelemetry,
 } from "@/lib/audioModem";
 import type { OfflineWalletIdentity } from "./OfflinePhonePane";
-import { PacketInspector } from "./PacketInspector";
+import { PacketInspector, type PacketHealReport } from "./PacketInspector";
 import { AcousticStage } from "./AcousticStage";
 
 export type PipelineStage =
@@ -102,19 +103,32 @@ interface RelayBridgePaneProps {
   showLoopbackToggle?: boolean;
   loopbackEnabled: boolean;
   onToggleLoopback: (enabled: boolean) => void;
+  autoAckEnabled: boolean;
+  onToggleAutoAck: (enabled: boolean) => void;
+  ackChirping: boolean;
+  lastAckSummary: string | null;
+  onLoopbackAck?: () => void;
   inspectedPacket: Uint8Array | null;
   inspectedDigestHex: string | null;
   inspectedSource: string;
+  healReport: PacketHealReport | null;
   pipelineStage: PipelineStage;
   relayBusy: boolean;
   relayLog: string | null;
   relayError: string | null;
-  securityProofBanner: { kind: "crc" | "replay"; message: string } | null;
+  securityProofBanner: {
+    kind: "crc" | "replay" | "rs_heal";
+    message: string;
+    explorerUrl?: string;
+  } | null;
   settlements: SettlementRecord[];
+  pendingOutboxCount: number;
+  onBatchSettlePending: () => Promise<void>;
   onClearSettlements: () => void;
   onSubmitSms: (sms: string) => Promise<boolean>;
   onSubmitPacketBytes: (packet: Uint8Array, transport: string) => Promise<boolean>;
   onTestTamper: () => Promise<void>;
+  onTestRsHeal: () => Promise<void>;
   onTestReplay: () => Promise<void>;
   standalone?: boolean;
 }
@@ -151,19 +165,28 @@ export function RelayBridgePane({
   showLoopbackToggle = true,
   loopbackEnabled,
   onToggleLoopback,
+  autoAckEnabled,
+  onToggleAutoAck,
+  ackChirping,
+  lastAckSummary,
+  onLoopbackAck,
   inspectedPacket,
   inspectedDigestHex,
   inspectedSource,
+  healReport,
   pipelineStage,
   relayBusy,
   relayLog,
   relayError,
   securityProofBanner,
   settlements,
+  pendingOutboxCount,
+  onBatchSettlePending,
   onClearSettlements,
   onSubmitSms,
   onSubmitPacketBytes,
   onTestTamper,
+  onTestRsHeal,
   onTestReplay,
   standalone = false,
 }: RelayBridgePaneProps) {
@@ -307,22 +330,74 @@ export function RelayBridgePane({
             </Steps>
           ))}
 
-          {/* Direct Audio Loopback Setting */}
-          {showLoopbackToggle && (
+          {/* Direct Audio Loopback & Two-Way Acoustic ACK Settings */}
+          <div className="flex flex-col gap-2">
+            {showLoopbackToggle && (
+              <div className="flex items-center justify-between gap-3 rounded-overlay border border-line-faint bg-field px-3 py-2.5">
+                <div>
+                  <div className="type-label text-text-1">Audio loopback</div>
+                  <div className="type-caption text-text-2">
+                    Routes synthesized PCM directly to the Goertzel demodulator for quiet rooms.
+                  </div>
+                </div>
+                <Switch
+                  aria-label="Audio loopback"
+                  checked={loopbackEnabled}
+                  onCheckedChange={onToggleLoopback}
+                />
+              </div>
+            )}
+
             <div className="flex items-center justify-between gap-3 rounded-overlay border border-line-faint bg-field px-3 py-2.5">
               <div>
-                <div className="type-label text-text-1">Audio loopback</div>
+                <div className="type-label text-text-1">Auto-chirp acoustic ACK</div>
                 <div className="type-caption text-text-2">
-                  Routes synthesized PCM directly to the Goertzel demodulator for quiet rooms.
+                  Emits a 1s 14-byte ACK chirp (400 ms guard) with the Stellar tx hash after
+                  settlement.
                 </div>
               </div>
               <Switch
-                aria-label="Audio loopback"
-                checked={loopbackEnabled}
-                onCheckedChange={onToggleLoopback}
+                aria-label="Auto-chirp acoustic ACK"
+                checked={autoAckEnabled}
+                onCheckedChange={onToggleAutoAck}
               />
             </div>
-          )}
+
+            {ackChirping && (
+              <div className="flex items-center justify-between gap-2 rounded-overlay border border-line bg-paper px-3 py-2">
+                <Status status="running" size="sm" live>
+                  Chirping 14-byte settlement ACK (0xAA 0x55 0x0E)
+                </Status>
+                <Badge>150 bps · 1.0s</Badge>
+              </div>
+            )}
+
+            {!ackChirping && lastAckSummary && showLoopbackToggle && onLoopbackAck && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-overlay border border-line-faint bg-field px-3 py-2">
+                <span className="type-caption text-text-2">{lastAckSummary}</span>
+                <Button variant="secondary" size="sm" onClick={onLoopbackAck}>
+                  Loopback ACK to phone
+                </Button>
+              </div>
+            )}
+
+            {pendingOutboxCount > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-overlay border border-line-faint bg-field px-3 py-2">
+                <span className="type-caption text-text-2">
+                  {pendingOutboxCount} offline payment{pendingOutboxCount === 1 ? "" : "s"} queued in
+                  outbox
+                </span>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  pending={relayBusy}
+                  onClick={onBatchSettlePending}
+                >
+                  Batch settle all (1 tx)
+                </Button>
+              </div>
+            )}
+          </div>
 
           {/* Live Microphone Acoustic Stage + Dual-Tone Meter */}
           {micActive && (
@@ -389,7 +464,7 @@ export function RelayBridgePane({
                   handleSmsRelaySubmit();
                 }
               }}
-              placeholder="Paste 129-character STL1:... payload"
+              placeholder="Paste STL1:... SMS payload (129 or 151 chars)"
               trailing={
                 <InputAction
                   size="text"
@@ -424,9 +499,27 @@ export function RelayBridgePane({
           <AlertTitle>
             {securityProofBanner.kind === "crc"
               ? "Tamper rejected locally before RPC"
+              : securityProofBanner.kind === "rs_heal"
+              ? "Reed-Solomon RS(109, 93) healed 4/8 bytes & settled"
               : "Replay rejected on-chain by Soroban"}
           </AlertTitle>
-          <AlertDescription>{securityProofBanner.message}</AlertDescription>
+          <AlertDescription>
+            {securityProofBanner.message}
+            {securityProofBanner.explorerUrl ? (
+              <>
+                {" "}
+                <a
+                  href={securityProofBanner.explorerUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 underline"
+                >
+                  View on StellarExpert
+                  <Icon icon={External} size={12} />
+                </a>
+              </>
+            ) : null}
+          </AlertDescription>
         </Alert>
       )}
 
@@ -450,10 +543,20 @@ export function RelayBridgePane({
             packetBytes={inspectedPacket}
             digestHex={inspectedDigestHex}
             sourceLabel={inspectedSource}
+            healReport={healReport}
           />
         </CardContent>
-        <CardFooter>
-          <CardMeta>Verify packet integrity and replay protection</CardMeta>
+        <CardFooter className="flex-wrap">
+          <CardMeta>Verify RS-FEC self-heal, CRC-16 gate, and replay protection</CardMeta>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={relayBusy || (!inspectedPacket && accounts.length === 0)}
+            onClick={onTestRsHeal}
+          >
+            <Icon icon={Sparkle} size={12} />
+            Corrupt 4 bytes &amp; self-heal
+          </Button>
           <Button
             variant="secondary"
             size="sm"

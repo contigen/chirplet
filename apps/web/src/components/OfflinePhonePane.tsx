@@ -11,6 +11,7 @@ import {
   encodeSms,
   hexToBytes,
   packPacket,
+  rsEncode,
   tokensToUnits,
 } from "@chirplet/protocol";
 import { Button } from "@/components/glaze/ui/button";
@@ -69,6 +70,8 @@ import {
   ArrowUpRight,
   Download,
   External,
+  Microphone,
+  MicrophoneOff,
   Play,
   Retry,
   Send,
@@ -79,8 +82,11 @@ import {
 import {
   downloadPacketWav,
   playFskChirp,
+  startAckMicListener,
   type ChirpPlaybackHandle,
+  type MicListenerHandle,
 } from "@/lib/audioModem";
+import { useOfflineServiceWorker } from "./SwRegistrar";
 import { QrCodeSvg } from "./QrCodeSvg";
 import { AcousticStage } from "./AcousticStage";
 
@@ -106,6 +112,9 @@ export interface QueuedOfflineIntent {
   packetHex: string;
   digestHex: string;
   sms: string;
+  fec?: boolean;
+  status?: "queued" | "sent_offline" | "settled_ack";
+  ackTxHashPrefix?: string;
 }
 
 interface OfflinePhonePaneProps {
@@ -124,6 +133,10 @@ interface OfflinePhonePaneProps {
   onAddToOutbox: (item: QueuedOfflineIntent) => void;
   onRemoveFromOutbox: (id: string) => void;
   onRelayOutboxItem: (item: QueuedOfflineIntent) => Promise<boolean>;
+  onBatchSettleOutbox: (items: QueuedOfflineIntent[]) => Promise<boolean>;
+  onMarkOutboxAck: (nonce: number, txHashPrefix: string, status: number) => void;
+  lastAck?: { nonce: number; txHashPrefix: string; status: number; source: string } | null;
+  loopbackEnabled?: boolean;
   relayBusy: boolean;
   standalone?: boolean;
 }
@@ -144,14 +157,21 @@ export function OfflinePhonePane({
   onAddToOutbox,
   onRemoveFromOutbox,
   onRelayOutboxItem,
+  onBatchSettleOutbox,
+  onMarkOutboxAck,
+  lastAck = null,
+  loopbackEnabled = false,
   relayBusy,
   standalone = false,
 }: OfflinePhonePaneProps) {
   const wallet = accounts.find((a) => a.muxId === activeMuxId) || accounts[0] || null;
   const otherAccounts = accounts.filter((a) => a.muxId !== wallet?.muxId);
+  const sw = useOfflineServiceWorker();
 
   const [activeTab, setActiveTab] = useState<string>("pay");
   const [deliveryMethod, setDeliveryMethod] = useState<string>("chirp");
+  const [encodingMode, setEncodingMode] = useState<string>("rs");
+  const useFec = encodingMode === "rs";
   const [recipientMuxId, setRecipientMuxId] = useState("2002");
   const [amount, setAmount] = useState("12.50");
   const [smsString, setSmsString] = useState<string>("");
@@ -159,6 +179,7 @@ export function OfflinePhonePane({
   const [playing, setPlaying] = useState(false);
   const [playProgress, setPlayProgress] = useState(0);
   const [liveLevels, setLiveLevels] = useState<number[] | undefined>(undefined);
+  const [ackListening, setAckListening] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -189,6 +210,7 @@ export function OfflinePhonePane({
   } | null>(null);
 
   const playbackRef = useRef<ChirpPlaybackHandle | null>(null);
+  const ackMicRef = useRef<MicListenerHandle | null>(null);
 
   useEffect(() => {
     if (!withdrawDest && relayerPublicKey) {
@@ -205,6 +227,7 @@ export function OfflinePhonePane({
   useEffect(() => {
     return () => {
       playbackRef.current?.stop();
+      ackMicRef.current?.stop();
     };
   }, []);
 
@@ -213,11 +236,50 @@ export function OfflinePhonePane({
   }, [wallet?.nonce, wallet?.muxId]);
 
   const walletOutbox = outbox.filter((o) => o.senderMuxId === wallet?.muxId);
+  const pendingOutbox = walletOutbox.filter((o) => o.status !== "settled_ack");
 
   const nextAvailableNonce = () => {
     if (!wallet) return 1;
-    const maxQueued = walletOutbox.reduce((max, item) => Math.max(max, item.nonce), wallet.nonce);
+    const maxQueued = pendingOutbox.reduce((max, item) => Math.max(max, item.nonce), wallet.nonce);
     return maxQueued + 1;
+  };
+
+  const stopAckListening = () => {
+    ackMicRef.current?.stop();
+    ackMicRef.current = null;
+    setAckListening(false);
+  };
+
+  const beginAckMicListening = async () => {
+    stopAckListening();
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) return;
+    try {
+      setAckListening(true);
+      const handle = await startAckMicListener(
+        (decoded) => {
+          ackMicRef.current = null;
+          setAckListening(false);
+          onMarkOutboxAck(
+            decoded.ack.nonce,
+            decoded.ack.txHashPrefixHex,
+            decoded.ack.status
+          );
+          setStatusMsg(
+            `Acoustic ACK received offline for nonce ${decoded.ack.nonce} (tx: ${decoded.ack.txHashPrefixHex}...).`
+          );
+        },
+        {
+          timeoutMs: 12_000,
+          onTimeout: () => {
+            ackMicRef.current = null;
+            setAckListening(false);
+          },
+        }
+      );
+      ackMicRef.current = handle;
+    } catch {
+      setAckListening(false);
+    }
   };
 
   const signOfflineIntent = (useQueueNonce = false) => {
@@ -245,14 +307,17 @@ export function OfflinePhonePane({
     const digest = computeCanonicalDigest(networkPassphrase, contractHash, headerBytes);
     const signature = new Uint8Array(kp.sign(Buffer.from(digest)));
     const packet = packPacket(header, signature);
-    const sms = encodeSms(packet);
+    const wireBytes = useFec ? rsEncode(packet) : packet;
+    const sms = encodeSms(packet, { fec: useFec });
     return {
       packet,
+      wireBytes,
       digestHex: bytesToHex(digest),
       sms,
       nonce,
       expiryLedger,
       recipientMuxId: targetMux,
+      fec: useFec,
     };
   };
 
@@ -260,12 +325,16 @@ export function OfflinePhonePane({
     packet: Uint8Array,
     digestHex: string,
     sms: string,
-    triggerLoopback: boolean
+    triggerLoopback: boolean,
+    opts: { fec?: boolean; autoListenAck?: boolean } = {}
   ) => {
+    const fecEnabled = opts.fec ?? useFec;
+    const wireBytes = fecEnabled && packet.length === 93 ? rsEncode(packet) : packet;
     setLastSignedPacket(packet);
     setSmsString(sms);
-    onPacketGenerated(packet, digestHex, sms);
+    onPacketGenerated(wireBytes, digestHex, sms);
 
+    stopAckListening();
     setPlaying(true);
     setPlayProgress(0);
     const handle = playFskChirp(
@@ -283,15 +352,21 @@ export function OfflinePhonePane({
         setPlaying(false);
         setPlayProgress(0);
         setLiveLevels(undefined);
-      }
+        if (opts.autoListenAck && (standalone || !loopbackEnabled)) {
+          beginAckMicListening();
+        }
+      },
+      { fec: fecEnabled }
     );
     playbackRef.current = handle;
     setStatusMsg(
-      `Broadcasting ${handle.durationSec.toFixed(1)}s acoustic FSK frame at 150 bps.`
+      `Broadcasting ${handle.durationSec.toFixed(1)}s ${
+        fecEnabled ? "RS-FEC (109B)" : "raw (93B)"
+      } FSK chirp at 150 bps.`
     );
 
     if (triggerLoopback) {
-      onAudioLoopbackTransmit(handle.pcm, handle.sampleRate, packet);
+      onAudioLoopbackTransmit(handle.pcm, handle.sampleRate, wireBytes);
     }
   };
 
@@ -306,8 +381,31 @@ export function OfflinePhonePane({
         return;
       }
       try {
-        const { packet, digestHex, sms } = signOfflineIntent(false);
-        playPacketAudio(packet, digestHex, sms, true);
+        const signed = signOfflineIntent(false);
+        // Track chirp in Outbox as SENT (OFFLINE) so two-way Acoustic ACK flips it to SETTLED ON STELLAR
+        const alreadyTracked = outbox.some(
+          (o) => o.senderMuxId === wallet!.muxId && o.nonce === signed.nonce
+        );
+        if (!alreadyTracked) {
+          onAddToOutbox({
+            id: `${wallet!.muxId}-${signed.nonce}-${Date.now()}`,
+            createdAt: new Date().toLocaleTimeString(),
+            senderMuxId: wallet!.muxId,
+            recipientMuxId: signed.recipientMuxId,
+            amountTokens: Number(amount).toFixed(2),
+            nonce: signed.nonce,
+            expiryLedger: signed.expiryLedger,
+            packetHex: bytesToHex(signed.packet),
+            digestHex: signed.digestHex,
+            sms: signed.sms,
+            fec: signed.fec,
+            status: "sent_offline",
+          });
+        }
+        playPacketAudio(signed.packet, signed.digestHex, signed.sms, true, {
+          fec: signed.fec,
+          autoListenAck: true,
+        });
       } catch (e) {
         setPlaying(false);
         setErrorMsg(e instanceof Error ? e.message : String(e));
@@ -317,11 +415,15 @@ export function OfflinePhonePane({
 
     if (deliveryMethod === "sms") {
       try {
-        const { packet, digestHex, sms } = signOfflineIntent(false);
-        setLastSignedPacket(packet);
-        setSmsString(sms);
-        onPacketGenerated(packet, digestHex, sms);
-        setStatusMsg(`Signed 93-byte intent offline into ${sms.length} GSM SMS characters.`);
+        const signed = signOfflineIntent(false);
+        setLastSignedPacket(signed.packet);
+        setSmsString(signed.sms);
+        onPacketGenerated(signed.wireBytes, signed.digestHex, signed.sms);
+        setStatusMsg(
+          `Signed ${signed.fec ? "109-byte RS-FEC" : "93-byte raw"} intent offline into ${
+            signed.sms.length
+          } GSM SMS characters.`
+        );
       } catch (e) {
         setErrorMsg(e instanceof Error ? e.message : String(e));
       }
@@ -342,10 +444,12 @@ export function OfflinePhonePane({
           packetHex: bytesToHex(signed.packet),
           digestHex: signed.digestHex,
           sms: signed.sms,
+          fec: signed.fec,
+          status: "queued",
         };
         onAddToOutbox(item);
         setLastSignedPacket(signed.packet);
-        onPacketGenerated(signed.packet, signed.digestHex, signed.sms);
+        onPacketGenerated(signed.wireBytes, signed.digestHex, signed.sms);
         setStatusMsg(`Queued offline payment with nonce ${signed.nonce} in Outbox.`);
       } catch (e) {
         setErrorMsg(e instanceof Error ? e.message : String(e));
@@ -364,11 +468,13 @@ export function OfflinePhonePane({
         nonceNum = signed.nonce;
         setLastSignedPacket(pkt);
         setSmsString(signed.sms);
-        onPacketGenerated(signed.packet, signed.digestHex, signed.sms);
+        onPacketGenerated(signed.wireBytes, signed.digestHex, signed.sms);
       }
       const filename = `chirplet-mux${wallet?.muxId || "1001"}-n${nonceNum}.wav`;
-      downloadPacketWav(pkt, filename);
-      setStatusMsg(`Saved ${filename}. Drop it onto any relay terminal to settle.`);
+      downloadPacketWav(pkt, filename, { fec: useFec });
+      setStatusMsg(
+        `Saved ${filename} (${useFec ? "109B RS-FEC" : "93B raw"}). Drop it onto any relay terminal to settle.`
+      );
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : String(e));
     }
@@ -497,12 +603,10 @@ export function OfflinePhonePane({
     }
   };
 
-  const handleRelayAllOutbox = async () => {
-    const sorted = [...walletOutbox].sort((a, b) => a.nonce - b.nonce);
-    for (const item of sorted) {
-      const ok = await onRelayOutboxItem(item);
-      if (!ok) break;
-    }
+  const handleBatchSettleAll = async () => {
+    if (pendingOutbox.length === 0) return;
+    const sorted = [...pendingOutbox].sort((a, b) => a.nonce - b.nonce);
+    await onBatchSettleOutbox(sorted);
   };
 
   const primaryFooterLabel =
@@ -515,7 +619,7 @@ export function OfflinePhonePane({
         ? "Create single SMS"
         : "Queue payment"
       : activeTab === "outbox"
-      ? `Relay all (${walletOutbox.length})`
+      ? `Batch settle all (${pendingOutbox.length})`
       : "Sign and withdraw";
 
   return (
@@ -579,7 +683,7 @@ export function OfflinePhonePane({
               </div>
             </div>
             <Status status="ok" size="sm">
-              Offline ready
+              {sw ? "Offline ready (SW cached)" : "Offline ready"}
             </Status>
           </div>
 
@@ -676,11 +780,25 @@ export function OfflinePhonePane({
                 </SegmentedControl>
               </Field>
 
+              <Field>
+                <FieldLabel>Wire framing</FieldLabel>
+                <SegmentedControl
+                  aria-label="Wire framing"
+                  size="sm"
+                  fill
+                  value={encodingMode}
+                  onValueChange={setEncodingMode}
+                >
+                  <SegmentedControlItem value="rs">RS-FEC (109B)</SegmentedControlItem>
+                  <SegmentedControlItem value="raw">Raw (93B)</SegmentedControlItem>
+                </SegmentedControl>
+              </Field>
+
               {playing && (
                 <AcousticStage state="active" levels={liveLevels} className="py-4">
                   <div className="flex flex-col gap-2 rounded-overlay border border-line bg-paper p-3">
                     <Status status="running" size="sm" live>
-                      Transmitting 1200/1800 Hz chirp
+                      Transmitting {useFec ? "109B RS-FEC" : "93B raw"} chirp
                     </Status>
                     <Progress value={Math.round(playProgress * 100)} size="sm">
                       <ProgressLabel>Acoustic FSK frame</ProgressLabel>
@@ -688,6 +806,30 @@ export function OfflinePhonePane({
                     </Progress>
                   </div>
                 </AcousticStage>
+              )}
+
+              {!playing && ackListening && (
+                <AcousticStage state="active" className="py-3">
+                  <div className="flex items-center justify-between gap-2 rounded-overlay border border-line bg-paper p-3">
+                    <Status status="running" size="sm" live>
+                      Listening for settlement ACK (12s)
+                    </Status>
+                    <Button variant="ghost" size="sm" onClick={stopAckListening}>
+                      <Icon icon={MicrophoneOff} size={12} />
+                      Stop
+                    </Button>
+                  </div>
+                </AcousticStage>
+              )}
+
+              {!playing && !ackListening && lastAck && (
+                <Alert status="ok">
+                  <AlertTitle>Settled on Stellar (Acoustic ACK)</AlertTitle>
+                  <AlertDescription>
+                    Nonce {lastAck.nonce} confirmed via {lastAck.source} · tx{" "}
+                    <span className="mono">{lastAck.txHashPrefix}...</span>
+                  </AlertDescription>
+                </Alert>
               )}
 
               {smsString && (
@@ -740,7 +882,8 @@ export function OfflinePhonePane({
                   <EmptyHeader>
                     <EmptyTitle icon={Time}>No queued payments</EmptyTitle>
                     <EmptyDescription>
-                      Choose Queue offline in Send to sign sequential nonces without internet.
+                      Choose Queue offline in Send to sign sequential nonces without internet, then
+                      settle them in 1 Soroban batch transaction.
                     </EmptyDescription>
                   </EmptyHeader>
                 </Empty>
@@ -756,18 +899,34 @@ export function OfflinePhonePane({
                             <span className="mono">{item.recipientMuxId}</span>
                           </ItemTitle>
                           <ItemDescription>
-                            Nonce {item.nonce} · Signed at {item.createdAt}
+                            Nonce {item.nonce} · {item.createdAt}
+                            {item.status === "settled_ack" && item.ackTxHashPrefix
+                              ? ` · tx ${item.ackTxHashPrefix}...`
+                              : ""}
                           </ItemDescription>
                         </ItemContent>
                         <ItemActions>
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            disabled={relayBusy}
-                            onClick={() => onRelayOutboxItem(item)}
-                          >
-                            Relay
-                          </Button>
+                          {item.status === "settled_ack" ? (
+                            <Badge variant="ok" size="sm">
+                              Settled on Stellar
+                            </Badge>
+                          ) : (
+                            <>
+                              {item.status === "sent_offline" ? (
+                                <Badge variant="warn" size="sm">
+                                  Sent (offline)
+                                </Badge>
+                              ) : null}
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                disabled={relayBusy}
+                                onClick={() => onRelayOutboxItem(item)}
+                              >
+                                Relay
+                              </Button>
+                            </>
+                          )}
                           <Button
                             variant="ghost"
                             size="icon-sm"
@@ -777,7 +936,8 @@ export function OfflinePhonePane({
                                 hexToBytes(item.packetHex),
                                 item.digestHex,
                                 item.sms,
-                                false
+                                false,
+                                { fec: item.fec ?? true, autoListenAck: true }
                               )
                             }
                           >
@@ -790,7 +950,8 @@ export function OfflinePhonePane({
                             onClick={() =>
                               downloadPacketWav(
                                 hexToBytes(item.packetHex),
-                                `chirplet-mux${item.senderMuxId}-n${item.nonce}.wav`
+                                `chirplet-mux${item.senderMuxId}-n${item.nonce}.wav`,
+                                { fec: item.fec ?? true }
                               )
                             }
                           >
@@ -871,29 +1032,41 @@ export function OfflinePhonePane({
         </Panel>
 
         {/* Shell footer: meta + quiet secondary + ONE primary glass button */}
-        <CardFooter>
+        <CardFooter className="flex-wrap">
           <CardMeta>
             {activeTab === "pay"
               ? deliveryMethod === "chirp"
-                ? "93B · 150 bps"
+                ? `${useFec ? "109B RS-FEC" : "93B raw"} · 150 bps`
                 : deliveryMethod === "sms"
-                ? "129-char SMS"
+                ? `${useFec ? "151" : "129"}-char SMS`
                 : `Next nonce ${nextAvailableNonce()}`
               : activeTab === "outbox"
-              ? `${walletOutbox.length} queued`
+              ? `${pendingOutbox.length} pending · 1 tx`
               : "Vault exit"}
           </CardMeta>
 
           {activeTab === "pay" && (
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={!wallet}
-              onClick={handleDownloadWav}
-            >
-              <Icon icon={Download} size={12} />
-              Save WAV
-            </Button>
+            <>
+              {(standalone || !loopbackEnabled) && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => (ackListening ? stopAckListening() : beginAckMicListening())}
+                >
+                  <Icon icon={ackListening ? MicrophoneOff : Microphone} size={12} />
+                  {ackListening ? "Stop ACK" : "Listen ACK"}
+                </Button>
+              )}
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={!wallet}
+                onClick={handleDownloadWav}
+              >
+                <Icon icon={Download} size={12} />
+                Save WAV
+              </Button>
+            </>
           )}
 
           <Button
@@ -907,12 +1080,12 @@ export function OfflinePhonePane({
               activeTab === "pay"
                 ? !wallet || (relayBusy && !playing)
                 : activeTab === "outbox"
-                ? walletOutbox.length === 0
+                ? pendingOutbox.length === 0
                 : !wallet
             }
             onClick={() => {
               if (activeTab === "pay") handlePrimarySendAction();
-              else if (activeTab === "outbox") handleRelayAllOutbox();
+              else if (activeTab === "outbox") handleBatchSettleAll();
               else handleWithdraw();
             }}
           >

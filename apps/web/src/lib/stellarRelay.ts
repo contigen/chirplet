@@ -96,6 +96,7 @@ const VAULT_ERROR_MESSAGES: Record<number, string> = {
   11: "Replay protection (InvalidNonce): this nonce was already settled or is out of sequence. Generate a new intent or click Sync Cache.",
   12: "Insufficient sub-account balance.",
   13: "Signature mismatch.",
+  14: "Batch must contain at least one payment intent.",
 };
 
 function formatStellarError(err: unknown): Error {
@@ -257,7 +258,7 @@ export async function registerSubAccountOnChain(
 }
 
 export async function submitIntentPacket(rawPacket: Uint8Array) {
-  // Local CRC-16 validation gate before spending gas or hitting Stellar RPC
+  // Local RS(109,93) heal + CRC-16 validation gate before spending gas or hitting Stellar RPC
   const decoded = unpackPacket(rawPacket);
 
   const { rpcUrl, networkPassphrase, vaultContractId, relayer } = getRelayEnv();
@@ -294,11 +295,81 @@ export async function submitIntentPacket(rawPacket: Uint8Array) {
       expiryLedger: decoded.header.expiryLedger,
       crc16: `0x${decoded.crc16.toString(16).padStart(4, "0")}`,
       crcValid: decoded.crcValid,
+      fecProtected: Boolean(decoded.fecProtected),
+      correctedBytes: decoded.correctedBytes ?? 0,
+      errorPositions: decoded.errorPositions ?? [],
       signatureHex: bytesToHex(decoded.signature),
       rawHex: bytesToHex(decoded.raw),
     },
     sender: senderState,
     recipient: recipientState,
+  };
+}
+
+export async function submitBatchPackets(rawPackets: Uint8Array[]) {
+  if (rawPackets.length === 0) {
+    throw new Error("Provide at least one packet for batch settlement.");
+  }
+
+  // Heal RS(109,93) and verify CRC-16 locally for every packet before touching Stellar RPC
+  const decodedList = rawPackets.map((raw) => unpackPacket(raw));
+
+  const { rpcUrl, networkPassphrase, vaultContractId, relayer } = getRelayEnv();
+  const server = new rpc.Server(rpcUrl);
+
+  const tupleVec = xdr.ScVal.scvVec(
+    decodedList.map((decoded) =>
+      xdr.ScVal.scvVec([
+        nativeToScVal(Buffer.from(decoded.raw), { type: "bytes" }),
+        nativeToScVal(Buffer.from(decoded.signature), { type: "bytes" }),
+      ])
+    )
+  );
+
+  const txHash = await submitContractCall(
+    server,
+    relayer,
+    networkPassphrase,
+    vaultContractId,
+    "execute_batch",
+    [new Address(relayer.publicKey()).toScVal(), tupleVec]
+  );
+
+  const affectedMuxIds = new Set<string>();
+  let totalUnits = 0;
+  for (const d of decodedList) {
+    affectedMuxIds.add(d.header.senderMuxId.toString());
+    affectedMuxIds.add(d.header.recipientMuxId.toString());
+    totalUnits += d.header.amountUnits;
+  }
+
+  const accountEntries = await Promise.all(
+    Array.from(affectedMuxIds).map(async (id) => [id, await getSubAccountState(BigInt(id))] as const)
+  );
+  const accountsByMuxId = Object.fromEntries(accountEntries);
+
+  return {
+    txHash,
+    explorerUrl: `https://stellar.expert/explorer/testnet/tx/${txHash}`,
+    count: decodedList.length,
+    totalAmountTokens: unitsToTokens(totalUnits),
+    packets: decodedList.map((decoded) => ({
+      versionOp: decoded.header.versionOp,
+      senderMuxId: decoded.header.senderMuxId.toString(),
+      recipientMuxId: decoded.header.recipientMuxId.toString(),
+      amountUnits: decoded.header.amountUnits,
+      amountTokens: unitsToTokens(decoded.header.amountUnits),
+      nonce: decoded.header.nonce,
+      expiryLedger: decoded.header.expiryLedger,
+      crc16: `0x${decoded.crc16.toString(16).padStart(4, "0")}`,
+      crcValid: decoded.crcValid,
+      fecProtected: Boolean(decoded.fecProtected),
+      correctedBytes: decoded.correctedBytes ?? 0,
+      errorPositions: decoded.errorPositions ?? [],
+      signatureHex: bytesToHex(decoded.signature),
+      rawHex: bytesToHex(decoded.raw),
+    })),
+    accounts: accountsByMuxId,
   };
 }
 

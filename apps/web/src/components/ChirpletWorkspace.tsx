@@ -1,9 +1,26 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
-import { Keypair } from "@stellar/stellar-sdk";
-import { bytesToHex, demodulateFsk, hexToBytes } from "@chirplet/protocol";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Keypair, StrKey } from "@stellar/stellar-sdk";
+import {
+  ACK_STATUS_SETTLED,
+  OP_INTERNAL_TRANSFER,
+  bytesToHex,
+  computeCanonicalDigest,
+  demodulateAckFsk,
+  demodulateFsk,
+  encodeHeader,
+  hexToBytes,
+  inspectPacket,
+  modulateAckFsk,
+  packAck,
+  packPacket,
+  rsDecode,
+  rsEncode,
+  tokensToUnits,
+} from "@chirplet/protocol";
 import { SegmentedControl, SegmentedControlItem } from "@/components/glaze/ui/segmented-control";
+import { playAckChirp } from "@/lib/audioModem";
 import { AppShell } from "./AppShell";
 import {
   OfflinePhonePane,
@@ -15,6 +32,7 @@ import {
   type PipelineStage,
   type SettlementRecord,
 } from "./RelayBridgePane";
+import type { PacketHealReport } from "./PacketInspector";
 
 const STORAGE_SETTLEMENTS_KEY = "chirplet_v2_settlements";
 const STORAGE_OUTBOX_KEY = "chirplet_v2_outbox";
@@ -37,17 +55,30 @@ export function ChirpletWorkspace({ mode }: ChirpletWorkspaceProps) {
   const [narrowPane, setNarrowPane] = useState<string>("phone");
 
   const [loopbackEnabled, setLoopbackEnabled] = useState(mode === "studio");
+  const [autoAckEnabled, setAutoAckEnabled] = useState(true);
+  const [ackChirping, setAckChirping] = useState(false);
+  const [lastAck, setLastAck] = useState<{
+    nonce: number;
+    txHashPrefix: string;
+    status: number;
+    source: string;
+    ackBytes: Uint8Array;
+  } | null>(null);
+  const ackTimerRef = useRef<number | null>(null);
+
   const [inspectedPacket, setInspectedPacket] = useState<Uint8Array | null>(null);
   const [inspectedDigestHex, setInspectedDigestHex] = useState<string | null>(null);
   const [inspectedSource, setInspectedSource] = useState<string>("Ready");
+  const [healReport, setHealReport] = useState<PacketHealReport | null>(null);
 
   const [pipelineStage, setPipelineStage] = useState<PipelineStage>("idle");
   const [relayBusy, setRelayBusy] = useState(false);
   const [relayLog, setRelayLog] = useState<string | null>(null);
   const [relayError, setRelayError] = useState<string | null>(null);
   const [securityProofBanner, setSecurityProofBanner] = useState<{
-    kind: "crc" | "replay";
+    kind: "crc" | "replay" | "rs_heal";
     message: string;
+    explorerUrl?: string;
   } | null>(null);
 
   const [settlements, setSettlements] = useState<SettlementRecord[]>([]);
@@ -240,6 +271,87 @@ export function ChirpletWorkspace({ mode }: ChirpletWorkspaceProps) {
     setActiveMuxId(identity.muxId);
   };
 
+  useEffect(() => {
+    return () => {
+      if (ackTimerRef.current) window.clearTimeout(ackTimerRef.current);
+    };
+  }, []);
+
+  const markOutboxAck = useCallback(
+    (nonce: number, txHashPrefix: string, status: number, source = "Acoustic mic ACK") => {
+      setOutbox((prev) =>
+        prev.map((item) =>
+          item.nonce === nonce
+            ? {
+                ...item,
+                status: "settled_ack",
+                ackTxHashPrefix: txHashPrefix,
+              }
+            : item
+        )
+      );
+      setLastAck((prev) => ({
+        nonce,
+        txHashPrefix,
+        status,
+        source,
+        ackBytes:
+          prev?.nonce === nonce
+            ? prev.ackBytes
+            : packAck({ status, nonce, txHashPrefix }),
+      }));
+    },
+    []
+  );
+
+  const deliverLoopbackAck = useCallback(
+    (ackBytes: Uint8Array) => {
+      const pcm = modulateAckFsk(ackBytes, { sampleRate: 44100 });
+      const demod = demodulateAckFsk(pcm, { sampleRate: 44100 });
+      if (!demod) return;
+      markOutboxAck(
+        demod.ack.nonce,
+        demod.ack.txHashPrefixHex,
+        demod.ack.status,
+        "Studio FSK loopback ACK"
+      );
+    },
+    [markOutboxAck]
+  );
+
+  const triggerPostSettlementAck = useCallback(
+    (nonce: number, txHash: string) => {
+      const ackBytes = packAck({
+        status: ACK_STATUS_SETTLED,
+        nonce,
+        txHashPrefix: txHash,
+      });
+      setLastAck({
+        nonce,
+        txHashPrefix: txHash.slice(0, 16),
+        status: ACK_STATUS_SETTLED,
+        source: autoAckEnabled ? "Acoustic ACK ready" : "ACK muted",
+        ackBytes,
+      });
+      if (!autoAckEnabled) return;
+
+      if (ackTimerRef.current) window.clearTimeout(ackTimerRef.current);
+      // 400ms echo guard before emitting the 1s 14-byte ACK chirp
+      ackTimerRef.current = window.setTimeout(() => {
+        setAckChirping(true);
+        try {
+          playAckChirp(ackBytes, () => setAckChirping(false));
+        } catch {
+          setAckChirping(false);
+        }
+        if (mode === "studio" && loopbackEnabled) {
+          deliverLoopbackAck(ackBytes);
+        }
+      }, 400);
+    },
+    [autoAckEnabled, mode, loopbackEnabled, deliverLoopbackAck]
+  );
+
   const recordSettlement = (data: {
     transport: string;
     txHash: string;
@@ -293,6 +405,8 @@ export function ChirpletWorkspace({ mode }: ChirpletWorkspaceProps) {
         return acct;
       })
     );
+
+    triggerPostSettlementAck(data.packet.nonce, data.txHash);
   };
 
   const handleSubmitSms = async (sms: string): Promise<boolean> => {
@@ -390,7 +504,18 @@ export function ChirpletWorkspace({ mode }: ChirpletWorkspaceProps) {
         setRelayLog(null);
         return;
       }
-      handleSubmitPacketBytes(demod.packet, "FSK loopback");
+      if (demod.correctedBytes > 0) {
+        setHealReport({
+          corruptedPositions: demod.errorPositions,
+          healedPositions: demod.errorPositions,
+          correctedBytes: demod.correctedBytes,
+          fecProtected: true,
+        });
+      }
+      handleSubmitPacketBytes(
+        demod.packet,
+        demod.fecProtected ? "FSK loopback (RS-FEC)" : "FSK loopback"
+      );
     }, 180);
   };
 
@@ -402,12 +527,222 @@ export function ChirpletWorkspace({ mode }: ChirpletWorkspaceProps) {
     return ok;
   };
 
+  const handleBatchSettleOutbox = async (items: QueuedOfflineIntent[]): Promise<boolean> => {
+    if (items.length === 0) return false;
+    const sorted = [...items].sort((a, b) => a.nonce - b.nonce);
+    setRelayBusy(true);
+    setRelayError(null);
+    setSecurityProofBanner(null);
+    setHealReport(null);
+    setPipelineStage("soroban_verify");
+    setRelayLog(
+      `Submitting ${sorted.length} offline payment${sorted.length === 1 ? "" : "s"} in 1 atomic Soroban execute_batch tx...`
+    );
+    try {
+      const res = await fetch("/api/relay/batch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ packets: sorted.map((i) => i.sms) }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setPipelineStage(
+          data.stage === "local_crc16_validation" ? "blocked_crc" : "blocked_onchain"
+        );
+        throw new Error(data.error || "Batch settlement failed");
+      }
+
+      const settledIds = new Set(sorted.map((i) => i.id));
+      const txPrefix = String(data.txHash || "").slice(0, 16);
+      setOutbox((prev) =>
+        prev.map((o) =>
+          settledIds.has(o.id)
+            ? { ...o, status: "settled_ack", ackTxHashPrefix: txPrefix }
+            : o
+        )
+      );
+
+      // Refresh affected accounts from chain
+      const affected = new Set<string>();
+      for (const item of sorted) {
+        affected.add(item.senderMuxId);
+        affected.add(item.recipientMuxId);
+      }
+      await Promise.all(Array.from(affected).map((id) => refreshAccount(id).catch(() => {})));
+
+      const first = sorted[0];
+      const last = sorted[sorted.length - 1];
+      setSettlements((prev) => [
+        {
+          id: `${data.txHash}-${Date.now()}`,
+          timestamp: new Date().toLocaleTimeString(),
+          transport: `Atomic batch (${sorted.length} tx)`,
+          txHash: data.txHash,
+          explorerUrl: data.explorerUrl,
+          senderMuxId: first.senderMuxId,
+          recipientMuxId: first.recipientMuxId,
+          amountTokens: data.totalTokens,
+          senderBalanceAfter: "synced",
+          recipientBalanceAfter: "synced",
+          nonce: last.nonce,
+          rawHex: last.packetHex,
+        },
+        ...prev,
+      ]);
+      setPipelineStage("settled");
+      setRelayLog(
+        `Atomically settled ${sorted.length} payments (${data.totalTokens} CHIRP total) in 1 Soroban tx.`
+      );
+      triggerPostSettlementAck(last.nonce, data.txHash);
+      return true;
+    } catch (e) {
+      setRelayError(e instanceof Error ? e.message : String(e));
+      setRelayLog(null);
+      return false;
+    } finally {
+      setRelayBusy(false);
+    }
+  };
+
+  const handleTestRsHeal = async () => {
+    setRelayBusy(true);
+    setRelayError(null);
+    setSecurityProofBanner(null);
+    setPipelineStage("crc_check");
+
+    try {
+      // Obtain a valid 93-byte packet whose nonce is fresh for on-chain settlement when possible
+      let basePacket93: Uint8Array | null = null;
+      const activeWallet = accounts.find((a) => a.muxId === activeMuxId) || accounts[0] || null;
+      const recipientWallet =
+        accounts.find((a) => a.muxId !== activeWallet?.muxId) || null;
+
+      if (inspectedPacket) {
+        try {
+          const parsed = inspectPacket(inspectedPacket);
+          const matchingWallet = accounts.find(
+            (a) => a.muxId === parsed.header.senderMuxId.toString()
+          );
+          if (parsed.crcValid && (!matchingWallet || parsed.header.nonce === matchingWallet.nonce + 1)) {
+            basePacket93 = parsed.raw;
+          }
+        } catch {
+          // fall through to sign fresh intent
+        }
+      }
+
+      if (!basePacket93 && activeWallet && vaultContractId) {
+        const kp = Keypair.fromSecret(activeWallet.secretKey);
+        const nonce = activeWallet.nonce + 1;
+        const expiryLedger = (activeWallet.latestLedger || 1_000_000) + 500;
+        const targetMux = recipientWallet ? recipientWallet.muxId : "2002";
+        const header = {
+          versionOp: OP_INTERNAL_TRANSFER,
+          senderMuxId: BigInt(activeWallet.muxId),
+          recipientMuxId: BigInt(targetMux),
+          amountUnits: tokensToUnits("1.00"),
+          nonce,
+          expiryLedger,
+        };
+        const headerBytes = encodeHeader(header);
+        const contractHash = new Uint8Array(StrKey.decodeContract(vaultContractId));
+        const digest = computeCanonicalDigest(networkPassphrase, contractHash, headerBytes);
+        const signature = new Uint8Array(kp.sign(Buffer.from(digest)));
+        basePacket93 = packPacket(header, signature);
+        setInspectedDigestHex(bytesToHex(digest));
+      }
+
+      if (!basePacket93) {
+        throw new Error("Sign a payment first to run the Reed-Solomon self-heal proof.");
+      }
+
+      // Encode 93B -> 109B RS(109, 93) codeword and corrupt 4 distinct random byte offsets
+      const codeword = rsEncode(basePacket93);
+      const corrupted = codeword.slice();
+      const chosenOffsets = new Set<number>();
+      while (chosenOffsets.size < 4) {
+        chosenOffsets.add(Math.floor(Math.random() * codeword.length));
+      }
+      const corruptedPositions = Array.from(chosenOffsets).sort((a, b) => a - b);
+      for (const pos of corruptedPositions) {
+        corrupted[pos] ^= 0x5a;
+      }
+
+      // Verify local RS decode heals all 4 bytes
+      const localHealed = rsDecode(corrupted);
+      setInspectedPacket(corrupted);
+      setInspectedSource("RS(109, 93) 4-byte heal proof");
+      setHealReport({
+        corruptedPositions,
+        healedPositions: localHealed.errorPositions,
+        correctedBytes: localHealed.correctedBytes,
+        fecProtected: true,
+      });
+
+      setPipelineStage("soroban_verify");
+      setRelayLog(
+        `Corrupted bytes [${corruptedPositions.join(", ")}] -> RS(109,93) healed 4/8 bytes -> settling on Stellar Testnet...`
+      );
+
+      // Submit the CORRUPTED 109-byte codeword directly to /api/relay/packet to prove server-side healing + live settlement
+      const res = await fetch("/api/relay/packet", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          packetHex: bytesToHex(corrupted),
+          transport: "RS-FEC self-heal (4B)",
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setPipelineStage("blocked_onchain");
+        setSecurityProofBanner({
+          kind: "rs_heal",
+          message: `Mutated 4 bytes [${corruptedPositions.join(
+            ", "
+          )}]. RS(109, 93) healed ${localHealed.correctedBytes}/8 bytes locally & CRC-16 passed (on-chain relay returned: ${
+            data.error
+          }).`,
+        });
+        return;
+      }
+
+      recordSettlement({ ...data, transport: "RS-FEC self-heal (4B)" });
+      setPipelineStage("settled");
+      setHealReport({
+        corruptedPositions,
+        healedPositions: data.packet?.errorPositions ?? localHealed.errorPositions,
+        correctedBytes: data.packet?.correctedBytes ?? localHealed.correctedBytes,
+        fecProtected: true,
+        txExplorerUrl: data.explorerUrl,
+      });
+      setSecurityProofBanner({
+        kind: "rs_heal",
+        message: `Mutated 4 bytes [${corruptedPositions.join(
+          ", "
+        )}] in the 109-byte codeword. Relayer healed 4/8 byte budget via RS(109,93), verified CRC-16 + Ed25519, and settled ${
+          data.packet.amountTokens
+        } CHIRP on Stellar Testnet.`,
+        explorerUrl: data.explorerUrl,
+      });
+      setRelayLog(null);
+    } catch (e) {
+      setRelayError(e instanceof Error ? e.message : String(e));
+      setRelayLog(null);
+    } finally {
+      setRelayBusy(false);
+    }
+  };
+
   const handleTestTamper = async () => {
     if (!inspectedPacket) return;
-    const corrupted = inspectedPacket.slice();
+    // Use raw 93-byte slice to demonstrate the 0-gas CRC-16 tamper gate (without RS parity)
+    const raw93 = inspectedPacket.length === 109 ? rsDecode(inspectedPacket).data : inspectedPacket;
+    const corrupted = raw93.slice();
     corrupted[17] ^= 0x01;
     setInspectedPacket(corrupted);
     setInspectedSource("Tamper check");
+    setHealReport(null);
     setRelayBusy(true);
     setRelayError(null);
     setSecurityProofBanner(null);
@@ -426,7 +761,7 @@ export function ChirpletWorkspace({ mode }: ChirpletWorkspaceProps) {
         setPipelineStage("blocked_crc");
         setSecurityProofBanner({
           kind: "crc",
-          message: `Flipped one bit in amount_units. Rejected locally with zero RPC calls: ${data.error}`,
+          message: `Flipped one bit in amount_units (raw 93B). Rejected locally with zero RPC calls: ${data.error}`,
         });
       } else {
         setRelayError(data.error || "Unexpected tamper response.");
@@ -468,6 +803,8 @@ export function ChirpletWorkspace({ mode }: ChirpletWorkspaceProps) {
     }
   };
 
+  const pendingOutboxAll = outbox.filter((o) => o.status !== "settled_ack");
+
   const phonePane = (
     <OfflinePhonePane
       vaultContractId={vaultContractId}
@@ -482,6 +819,7 @@ export function ChirpletWorkspace({ mode }: ChirpletWorkspaceProps) {
         setInspectedPacket(packet);
         setInspectedDigestHex(digestHex);
         setInspectedSource("Offline wallet");
+        setHealReport(null);
         setSecurityProofBanner(null);
       }}
       onAudioLoopbackTransmit={handleAudioLoopbackTransmit}
@@ -490,6 +828,12 @@ export function ChirpletWorkspace({ mode }: ChirpletWorkspaceProps) {
       onAddToOutbox={(item) => setOutbox((prev) => [...prev, item])}
       onRemoveFromOutbox={(id) => setOutbox((prev) => prev.filter((o) => o.id !== id))}
       onRelayOutboxItem={handleRelayOutboxItem}
+      onBatchSettleOutbox={handleBatchSettleOutbox}
+      onMarkOutboxAck={(nonce, txHashPrefix, status) =>
+        markOutboxAck(nonce, txHashPrefix, status, "Acoustic mic ACK")
+      }
+      lastAck={lastAck}
+      loopbackEnabled={loopbackEnabled}
       relayBusy={relayBusy}
       standalone={mode === "phone"}
     />
@@ -501,19 +845,36 @@ export function ChirpletWorkspace({ mode }: ChirpletWorkspaceProps) {
       showLoopbackToggle={mode === "studio"}
       loopbackEnabled={loopbackEnabled}
       onToggleLoopback={setLoopbackEnabled}
+      autoAckEnabled={autoAckEnabled}
+      onToggleAutoAck={setAutoAckEnabled}
+      ackChirping={ackChirping}
+      lastAckSummary={
+        lastAck
+          ? `Last ACK: nonce ${lastAck.nonce} · tx ${lastAck.txHashPrefix}... (${lastAck.source})`
+          : null
+      }
+      onLoopbackAck={
+        lastAck ? () => deliverLoopbackAck(lastAck.ackBytes) : undefined
+      }
       inspectedPacket={inspectedPacket}
       inspectedDigestHex={inspectedDigestHex}
       inspectedSource={inspectedSource}
+      healReport={healReport}
       pipelineStage={pipelineStage}
       relayBusy={relayBusy}
       relayLog={relayLog}
       relayError={relayError}
       securityProofBanner={securityProofBanner}
       settlements={settlements}
+      pendingOutboxCount={pendingOutboxAll.length}
+      onBatchSettlePending={async () => {
+        await handleBatchSettleOutbox(pendingOutboxAll);
+      }}
       onClearSettlements={() => setSettlements([])}
       onSubmitSms={handleSubmitSms}
       onSubmitPacketBytes={handleSubmitPacketBytes}
       onTestTamper={handleTestTamper}
+      onTestRsHeal={handleTestRsHeal}
       onTestReplay={handleTestReplay}
       standalone={mode === "relay"}
     />

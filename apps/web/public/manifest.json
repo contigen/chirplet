@@ -1,0 +1,18 @@
+{
+  "name": "Chirplet",
+  "short_name": "Chirplet",
+  "description": "Offline acoustic FSK and single-SMS payments on Stellar Protocol 30.",
+  "start_url": "/phone",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0b0b0c",
+  "theme_color": "#0b0b0c",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
