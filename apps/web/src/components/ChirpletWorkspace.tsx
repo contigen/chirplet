@@ -30,6 +30,7 @@ import {
 import {
   RelayBridgePane,
   type PipelineStage,
+  type RelayerStats,
   type SettlementRecord,
 } from "./RelayBridgePane";
 import type { PacketHealReport } from "./PacketInspector";
@@ -83,6 +84,20 @@ export function ChirpletWorkspace({ mode }: ChirpletWorkspaceProps) {
 
   const [settlements, setSettlements] = useState<SettlementRecord[]>([]);
   const [outbox, setOutbox] = useState<QueuedOfflineIntent[]>([]);
+  const [relayerBalanceTokens, setRelayerBalanceTokens] = useState<string>("0.00");
+  const [sessionSettledIntents, setSessionSettledIntents] = useState<number>(0);
+
+  const refreshRelayerStats = useCallback(async () => {
+    try {
+      const res = await fetch("/api/relayer/stats");
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.balanceTokens) setRelayerBalanceTokens(data.balanceTokens);
+      if (data.relayerPublicKey) setRelayerPublicKey(data.relayerPublicKey);
+    } catch {
+      // offline or unavailable
+    }
+  }, []);
 
   useEffect(() => {
     try {
@@ -238,6 +253,7 @@ export function ChirpletWorkspace({ mode }: ChirpletWorkspaceProps) {
           const valid = loaded.filter((x): x is OfflineWalletIdentity => x !== null);
           setAccounts(valid);
           if (valid[0]) setActiveMuxId(valid[0].muxId);
+          refreshRelayerStats();
         }
       } catch (e) {
         if (!cancelled) {
@@ -406,6 +422,8 @@ export function ChirpletWorkspace({ mode }: ChirpletWorkspaceProps) {
       })
     );
 
+    setSessionSettledIntents((n) => n + 1);
+    refreshRelayerStats();
     triggerPostSettlementAck(data.packet.nonce, data.txHash);
   };
 
@@ -572,6 +590,7 @@ export function ChirpletWorkspace({ mode }: ChirpletWorkspaceProps) {
 
       const first = sorted[0];
       const last = sorted[sorted.length - 1];
+      const totalBatchTokens = String(data.totalAmountTokens || data.totalTokens || "0.00");
       setSettlements((prev) => [
         {
           id: `${data.txHash}-${Date.now()}`,
@@ -581,7 +600,7 @@ export function ChirpletWorkspace({ mode }: ChirpletWorkspaceProps) {
           explorerUrl: data.explorerUrl,
           senderMuxId: first.senderMuxId,
           recipientMuxId: first.recipientMuxId,
-          amountTokens: data.totalTokens,
+          amountTokens: totalBatchTokens,
           senderBalanceAfter: "synced",
           recipientBalanceAfter: "synced",
           nonce: last.nonce,
@@ -589,9 +608,11 @@ export function ChirpletWorkspace({ mode }: ChirpletWorkspaceProps) {
         },
         ...prev,
       ]);
+      setSessionSettledIntents((n) => n + sorted.length);
+      refreshRelayerStats();
       setPipelineStage("settled");
       setRelayLog(
-        `Atomically settled ${sorted.length} payments (${data.totalTokens} CHIRP total) in 1 Soroban tx.`
+        `Atomically settled ${sorted.length} payments (${totalBatchTokens} CHIRP total) in 1 Soroban tx.`
       );
       triggerPostSettlementAck(last.nonce, data.txHash);
       return true;
@@ -839,9 +860,20 @@ export function ChirpletWorkspace({ mode }: ChirpletWorkspaceProps) {
     />
   );
 
+  const relayerStats: RelayerStats | null = relayerPublicKey
+    ? {
+        relayerPublicKey,
+        feePerIntentTokens: "0.001",
+        balanceTokens: relayerBalanceTokens,
+        sessionEarnedTokens: (sessionSettledIntents * 0.001).toFixed(3),
+        sessionSettledIntents,
+      }
+    : null;
+
   const relayPane = (
     <RelayBridgePane
       accounts={accounts}
+      relayerStats={relayerStats}
       showLoopbackToggle={mode === "studio"}
       loopbackEnabled={loopbackEnabled}
       onToggleLoopback={setLoopbackEnabled}

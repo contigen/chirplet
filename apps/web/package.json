@@ -12,6 +12,7 @@
     "@base-ui/react": "^1.9.0",
     "@chirplet/protocol": "*",
     "@phosphor-icons/react": "^2.1.10",
+    "@stellar/freighter-api": "^6.0.2",
     "@stellar/stellar-sdk": "^17.5.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",

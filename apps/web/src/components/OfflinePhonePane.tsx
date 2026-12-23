@@ -86,6 +86,7 @@ import {
   type ChirpPlaybackHandle,
   type MicListenerHandle,
 } from "@/lib/audioModem";
+import { connectFreighterWallet, signWithFreighter } from "@/lib/freighter";
 import { useOfflineServiceWorker } from "./SwRegistrar";
 import { QrCodeSvg } from "./QrCodeSvg";
 import { AcousticStage } from "./AcousticStage";
@@ -188,6 +189,8 @@ export function OfflinePhonePane({
   const [receiveOpen, setReceiveOpen] = useState(false);
   const [depositAmount, setDepositAmount] = useState("50");
   const [depositing, setDepositing] = useState(false);
+  const [freighterBusy, setFreighterBusy] = useState(false);
+  const [freighterAddress, setFreighterAddress] = useState<string | null>(null);
   const [depositResult, setDepositResult] = useState<{
     txHash: string;
     explorerUrl: string;
@@ -502,6 +505,69 @@ export function OfflinePhonePane({
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setDepositing(false);
+    }
+  };
+
+  const handleDepositFromFreighter = async () => {
+    if (!wallet) return;
+    setFreighterBusy(true);
+    setErrorMsg(null);
+    setDepositResult(null);
+    try {
+      const userAddress = await connectFreighterWallet();
+      setFreighterAddress(userAddress);
+
+      const prepRes = await fetch("/api/account/deposit/freighter", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "prepare",
+          fromPublicKey: userAddress,
+          muxId: wallet.muxId,
+          amountTokens: Number.parseFloat(depositAmount),
+        }),
+      });
+      const prep = await prepRes.json();
+      if (!prepRes.ok) throw new Error(prep.error || "Could not prepare Freighter deposit");
+
+      const signedXdr = await signWithFreighter(
+        prep.xdr,
+        prep.networkPassphrase || networkPassphrase,
+        userAddress
+      );
+
+      const subRes = await fetch("/api/account/deposit/freighter", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "submit",
+          signedXdr,
+          muxId: wallet.muxId,
+        }),
+      });
+      const sub = await subRes.json();
+      if (!subRes.ok) throw new Error(sub.error || "Freighter deposit failed on-chain");
+
+      setDepositResult({ txHash: sub.txHash, explorerUrl: sub.explorerUrl });
+      await onRefreshAccount(wallet.muxId);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setFreighterBusy(false);
+    }
+  };
+
+  const handleUseFreighterWithdrawAddress = async () => {
+    setErrorMsg(null);
+    setFreighterBusy(true);
+    try {
+      const addr = await connectFreighterWallet();
+      setFreighterAddress(addr);
+      setWithdrawDest(addr);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setFreighterBusy(false);
     }
   };
 
@@ -985,8 +1051,16 @@ export function OfflinePhonePane({
                   Signs OP_WITHDRAW (0x12) with your Ed25519 key to exit to any Stellar G address
                   holding a CHIRP trustline.
                 </FieldDescription>
-                {relayerPublicKey && withdrawDest !== relayerPublicKey && (
-                  <div className="pt-1">
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    pending={freighterBusy}
+                    onClick={handleUseFreighterWithdrawAddress}
+                  >
+                    {freighterAddress ? "Use connected Freighter" : "Use Freighter address"}
+                  </Button>
+                  {relayerPublicKey && withdrawDest !== relayerPublicKey && (
                     <Button
                       variant="ghost"
                       size="sm"
@@ -994,8 +1068,8 @@ export function OfflinePhonePane({
                     >
                       Use funded relayer address
                     </Button>
-                  </div>
-                )}
+                  )}
+                </div>
               </Field>
 
               <Field>
@@ -1179,16 +1253,25 @@ export function OfflinePhonePane({
               </>
             )}
           </DialogBody>
-          <DialogFooter>
+          <DialogFooter className="flex-wrap">
             <DialogClose render={<Button variant="secondary" size="sm">Close</Button>} />
+            <Button
+              variant="secondary"
+              size="sm"
+              pending={freighterBusy}
+              disabled={!wallet || depositing}
+              onClick={handleDepositFromFreighter}
+            >
+              Fund from Freighter
+            </Button>
             <Button
               variant="confirm"
               size="sm"
               pending={depositing}
-              disabled={!wallet}
+              disabled={!wallet || freighterBusy}
               onClick={handleDepositMuxed}
             >
-              Deposit {depositAmount} CHIRP
+              Top up {depositAmount} CHIRP
             </Button>
           </DialogFooter>
         </DialogContent>

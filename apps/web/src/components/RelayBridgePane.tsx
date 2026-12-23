@@ -98,8 +98,17 @@ export interface SettlementRecord {
   rawHex: string;
 }
 
+export interface RelayerStats {
+  relayerPublicKey: string;
+  feePerIntentTokens: string;
+  balanceTokens: string;
+  sessionEarnedTokens: string;
+  sessionSettledIntents: number;
+}
+
 interface RelayBridgePaneProps {
   accounts: OfflineWalletIdentity[];
+  relayerStats?: RelayerStats | null;
   showLoopbackToggle?: boolean;
   loopbackEnabled: boolean;
   onToggleLoopback: (enabled: boolean) => void;
@@ -162,6 +171,7 @@ function pipelineValue(stage: PipelineStage): number {
 
 export function RelayBridgePane({
   accounts,
+  relayerStats = null,
   showLoopbackToggle = true,
   loopbackEnabled,
   onToggleLoopback,
@@ -289,6 +299,24 @@ export function RelayBridgePane({
                 </Item>
               ))}
             </ItemGroup>
+            {relayerStats && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-faint px-3 py-2.5">
+                <div className="flex flex-col">
+                  <span className="type-label-sm text-text-1">Kiosk relayer economics</span>
+                  <span className="type-caption text-text-2">
+                    Earns +{relayerStats.feePerIntentTokens} CHIRP on-chain per settled payment
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Badge variant="ok">
+                    Session +{relayerStats.sessionEarnedTokens} CHIRP
+                  </Badge>
+                  <span className="data type-caption text-text-2">
+                    Vault relayer: {relayerStats.balanceTokens} CHIRP
+                  </span>
+                </div>
+              </div>
+            )}
           </Panel>
         )}
 
@@ -454,7 +482,7 @@ export function RelayBridgePane({
 
           {/* Single SMS Relay Field */}
           <Field>
-            <FieldLabel>Single SMS relay</FieldLabel>
+            <FieldLabel>Single SMS relay (Twilio / Africa&apos;s Talking TwiML-ready)</FieldLabel>
             <Input
               value={manualSms}
               onChange={(e) => setManualSms(e.target.value)}
