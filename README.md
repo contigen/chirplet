@@ -22,8 +22,9 @@ An internet-connected **Relay Terminal** demodulates the audio or receives the S
 
 ## Who It Is For & Why CAP-0084 (`W...`) Matters
 
-- **Target Users:** People in low-connectivity regions, rural commerce, disaster/blackout fallback rails, and feature-phone users who need non-custodial Stellar payments without trusting a telco or custodial mobile-money operator.
-- **Zero-Deployment Sub-Accounts with `W...`:** Instead of deploying a separate smart contract per user, Chirplet deploys **one** `ChirpletVault` contract. Every user gets a deterministic **CAP-0084 Muxed Contract Address (`W...`)** encoding `(vault_contract_id, mux_id)` — allowing standard wallets and contracts to deposit funds directly into any user's `mux_id` while authorization remains strictly non-custodial via each user's Ed25519 key.
+- **Core User Story (Last-Mile Emerging-Market Commerce):** Built for everyday shoppers (**Amara**, zero/spotty mobile data) and neighborhood market kiosks (**Kofi**, corner merchant & permissionless 4G relayer) across Lagos, Nairobi, Manila, and rural towns—where today's only offline rail is custodial mobile money (M-Pesa / USSD telcos) with 2–5% fees and account-freeze risk.
+- **Permissionless Relayer Flywheel:** Every settled intent pays **`+0.001 CHIRP`** directly to the submitting relayer on-chain (displayed live in `/relay`), turning any kiosk with 4G into an economically self-sustaining local settlement node.
+- **Zero-Deployment Sub-Accounts with `W...`:** Instead of deploying a separate smart contract per shopper, Chirplet deploys **one** `ChirpletVault` contract. Every user gets a deterministic **CAP-0084 Muxed Contract Address (`W...`)** encoding `(vault_contract_id, mux_id)`—fundable directly via external **Freighter** wallets or the 1-click Testnet top-up while authorization remains strictly non-custodial via each user's on-device Ed25519 key.
 
 ---
 
@@ -71,7 +72,7 @@ An internet-connected **Relay Terminal** demodulates the audio or receives the S
 | **93B/109B Codec, `RS(109,93)` FEC & `CRC-16` Gate** | **Live** | Shared deterministic codec across Rust (`codec.rs`) and TypeScript (`@chirplet/protocol`), healing up to 8 byte errors and rejecting uncorrectable packets locally before RPC. |
 | **Acoustic FSK Modem & Two-Way 14B Acoustic ACK** | **Live** | Real 44.1 kHz continuous-phase `1200/1800 Hz` (`150 bps`) Web Audio playback, bandpass-filtered microphone Goertzel + PLL demodulation, `.WAV` export/import, and deterministic PCM loopback mode. |
 | **Airplane-Mode PWA (`/phone`)** | **Live** | Real Service Worker (`/sw.js`) caching the app shell and static assets so `/phone` boots, signs, and chirps with the network disabled. |
-| **Cellular GSM SMS / USSD Carrier Gateway** | **Locally Simulated** | The "Relay via simulated SMS" action posts the real 129/151-char `STL1:` string directly to `/api/relay/sms` instead of traversing a paid telecom SMSC (native `sms:` deep link is also provided). |
+| **Twilio / Africa's Talking SMS Webhook (`/api/relay/sms`)** | **Live (TwiML-Ready)** | Accepts both JSON `{ sms }` and `application/x-www-form-urlencoded` (`Body=` / `text=`) payloads (129-char raw or 151-char RS-FEC) and returns valid TwiML `<Response><Message>...</Message></Response>` XML; connecting a paid carrier SMSC number is optional and simulated in the local UI. |
 | **Cellular PSTN Voice-Call Audio Channel** | **Locally Simulated** | Acoustic FSK runs over local speaker-to-microphone air-gap, `.WAV` files, or deterministic PCM loopback rather than a live cellular PSTN voice call. |
 
 ---
@@ -108,7 +109,7 @@ npm run build
 npm run dev
 ```
 
-Open `http://localhost:3000` for the split-screen **Studio**, `/phone` for the **Airplane-Mode Offline Phone PWA**, `/relay` for the **Merchant Relay Terminal**, and `/claim` to redeem shared **`.WAV` Audio Cash Notes** or `STL1:` links.
+Open `http://localhost:3000` for the **Overview & Story Landing Page**, `/studio` for the split-screen **Interactive Judge Studio**, `/phone` for the **Airplane-Mode Offline Phone PWA** (with optional Freighter wallet deposit/withdraw), `/relay` for the **Merchant Relay Terminal** (with live Relayer Earnings & TwiML webhook), and `/claim` to redeem shared **`.WAV` Audio Cash Notes** or `STL1:` links.
 
 ---
 
