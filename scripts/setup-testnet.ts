@@ -41,11 +41,49 @@ async function fundWithFriendbot(publicKey: string, label: string): Promise<void
     return;
   }
   const body = await res.text();
-  if (body.includes("createAccountAlreadyExist")) {
+  if (body.includes("createAccountAlreadyExist") || body.includes("already funded")) {
     console.log(`[friendbot] ${label} already funded: ${publicKey}`);
     return;
   }
   throw new Error(`Friendbot failed for ${label} (${publicKey}): ${res.status} ${body}`);
+}
+
+async function withRetry<T>(label: string, fn: () => Promise<T>, maxAttempts = 5): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      const retryable =
+        msg.includes("-32004") ||
+        msg.includes("preflight queue full") ||
+        msg.includes("ECONNRESET") ||
+        msg.includes("ETIMEDOUT") ||
+        msg.includes("429") ||
+        msg.includes("503");
+      if (!retryable || attempt === maxAttempts) {
+        throw err;
+      }
+      const delayMs = 2000 * attempt;
+      console.log(`  [retry ${attempt}/${maxAttempts}] ${label} hit transient RPC load — waiting ${delayMs}ms...`);
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
+  }
+  throw lastErr;
+}
+
+async function execCliWithRetry(cmd: string, label: string, maxAttempts = 5): Promise<string> {
+  return withRetry(label, async () => {
+    try {
+      return execSync(cmd, { cwd: ROOT_DIR, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    } catch (err: unknown) {
+      const e = err as { message?: string; stderr?: string | Buffer; stdout?: string | Buffer };
+      const stderrText = e.stderr ? e.stderr.toString() : "";
+      throw new Error(`${e.message || String(err)}\n${stderrText}`.trim());
+    }
+  }, maxAttempts);
 }
 
 async function invokeContractTx(
@@ -55,37 +93,39 @@ async function invokeContractTx(
   method: string,
   args: xdr.ScVal[]
 ): Promise<string> {
-  const account = await server.getAccount(signer.publicKey());
-  const contract = new Contract(contractId);
-  const tx = new TransactionBuilder(account, {
-    fee: "100000",
-    networkPassphrase: NETWORK_PASSPHRASE,
-  })
-    .addOperation(contract.call(method, ...args))
-    .setTimeout(60)
-    .build();
+  return withRetry(`invoke(${method})`, async () => {
+    const account = await server.getAccount(signer.publicKey());
+    const contract = new Contract(contractId);
+    const tx = new TransactionBuilder(account, {
+      fee: "100000",
+      networkPassphrase: NETWORK_PASSPHRASE,
+    })
+      .addOperation(contract.call(method, ...args))
+      .setTimeout(60)
+      .build();
 
-  const prepared = await server.prepareTransaction(tx);
-  prepared.sign(signer);
+    const prepared = await server.prepareTransaction(tx);
+    prepared.sign(signer);
 
-  const sendRes = await server.sendTransaction(prepared);
-  if (sendRes.status === "ERROR") {
-    throw new Error(
-      `sendTransaction(${method}) failed: ${JSON.stringify(sendRes.errorResult?.toXDR("base64"))}`
-    );
-  }
-
-  for (let i = 0; i < 40; i++) {
-    const getRes = await server.getTransaction(sendRes.hash);
-    if (getRes.status === rpc.Api.GetTransactionStatus.SUCCESS) {
-      return sendRes.hash;
+    const sendRes = await server.sendTransaction(prepared);
+    if (sendRes.status === "ERROR") {
+      throw new Error(
+        `sendTransaction(${method}) failed: ${JSON.stringify(sendRes.errorResult?.toXDR("base64"))}`
+      );
     }
-    if (getRes.status === rpc.Api.GetTransactionStatus.FAILED) {
-      throw new Error(`Transaction ${method} (${sendRes.hash}) FAILED on-chain`);
+
+    for (let i = 0; i < 40; i++) {
+      const getRes = await server.getTransaction(sendRes.hash);
+      if (getRes.status === rpc.Api.GetTransactionStatus.SUCCESS) {
+        return sendRes.hash;
+      }
+      if (getRes.status === rpc.Api.GetTransactionStatus.FAILED) {
+        throw new Error(`Transaction ${method} (${sendRes.hash}) FAILED on-chain`);
+      }
+      await new Promise((r) => setTimeout(r, 1500));
     }
-    await new Promise((r) => setTimeout(r, 1500));
-  }
-  throw new Error(`Timed out waiting for ${method} (${sendRes.hash})`);
+    throw new Error(`Timed out waiting for ${method} (${sendRes.hash})`);
+  });
 }
 
 function findWasmPath(): string {
@@ -144,24 +184,35 @@ export async function runSetupTestnet(): Promise<Record<string, string>> {
   console.log(`WASM built: ${wasmPath}`);
 
   console.log("\n[2/5] Deploying chirplet_vault to Stellar Testnet...");
-  const vaultContractId = execSync(
+  const vaultDeployOut = await execCliWithRetry(
     `stellar contract deploy --wasm "${wasmPath}" --source-account "${deployer.secret()}" --network testnet`,
-    { cwd: ROOT_DIR, encoding: "utf8" }
-  )
-    .trim()
-    .split(/\s+/)
-    .pop()!;
+    "stellar contract deploy"
+  );
+  const vaultContractId = vaultDeployOut.trim().split(/\s+/).pop()!;
   console.log(`Vault Contract ID: ${vaultContractId}`);
 
-  console.log("\n[3/5] Deploying mock SEP-41 Stellar Asset Contract (CHIRP)...");
+  console.log("\n[3/5] Deploying or reusing mock SEP-41 Stellar Asset Contract (CHIRP)...");
   const assetSpec = `CHIRP:${deployer.publicKey()}`;
-  const tokenContractId = execSync(
-    `stellar contract asset deploy --asset "${assetSpec}" --source-account "${deployer.secret()}" --network testnet`,
-    { cwd: ROOT_DIR, encoding: "utf8" }
-  )
-    .trim()
-    .split(/\s+/)
-    .pop()!;
+  let tokenContractId = "";
+  try {
+    const assetOut = await execCliWithRetry(
+      `stellar contract asset deploy --asset "${assetSpec}" --source-account "${deployer.secret()}" --network testnet`,
+      "stellar contract asset deploy"
+    );
+    tokenContractId = assetOut.trim().split(/\s+/).pop()!;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes("already exists") || process.env.NEXT_PUBLIC_TOKEN_CONTRACT_ID) {
+      const idOut = execSync(
+        `stellar contract id asset --asset "${assetSpec}" --network testnet`,
+        { cwd: ROOT_DIR, encoding: "utf8" }
+      );
+      tokenContractId = idOut.trim().split(/\s+/).pop()!;
+      console.log(`  Reusing existing CHIRP SAC for deployer: ${tokenContractId}`);
+    } else {
+      throw err;
+    }
+  }
   console.log(`Token Contract ID: ${tokenContractId}`);
 
   const server = new rpc.Server(RPC_URL);

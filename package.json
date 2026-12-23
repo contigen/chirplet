@@ -10,6 +10,7 @@
     "test:contract": "cargo test --manifest-path contracts/chirplet_vault/Cargo.toml",
     "test:protocol": "npm --workspace=packages/protocol test",
     "test": "npm run test:contract && npm run test:protocol",
+    "bench:modem": "npx tsx scripts/bench-modem.ts",
     "deploy:testnet": "npx tsx scripts/setup-testnet.ts",
     "demo": "npx tsx scripts/cli-demo.ts",
     "dev": "npm --workspace=apps/web run dev",
