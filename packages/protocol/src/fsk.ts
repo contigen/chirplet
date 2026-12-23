@@ -1,6 +1,12 @@
 import { crc16CcittFalse, PACKET_LENGTH } from "./packet.js";
+import { RS_CODEWORD_LEN, rsDecode, rsEncode } from "./rs.js";
+import { ACK_LENGTH, type AcousticAck, unpackAck } from "./ack.js";
 
 export const FSK_PREAMBLE = new Uint8Array([0xaa, 0x55, 0x5d]);
+export const FSK_PREAMBLE_RAW = new Uint8Array([0xaa, 0x55, 0x5d]); // 93B legacy raw
+export const FSK_PREAMBLE_RS = new Uint8Array([0xaa, 0x55, 0x6d]); // 109B RS(109,93) FEC
+export const FSK_PREAMBLE_ACK = new Uint8Array([0xaa, 0x55, 0x0e]); // 14B Acoustic ACK
+
 export const FSK_FREQ_ZERO = 1200;
 export const FSK_FREQ_ONE = 1800;
 export const FSK_BAUD_RATE = 150;
@@ -13,10 +19,22 @@ export interface FskOptions {
   freqOne?: number;
   amplitude?: number;
   leadInBytes?: number;
+  /** When true, wraps a 93-byte packet in RS(109,93) FEC (preamble 0xAA 0x55 0x6D). */
+  fec?: boolean;
 }
 
 export interface FskDemodulateResult {
   packet: Uint8Array;
+  startSample: number;
+  snrDb: number;
+  fecProtected: boolean;
+  correctedBytes: number;
+  errorPositions: number[];
+  codeword?: Uint8Array;
+}
+
+export interface AckDemodulateResult {
+  ack: AcousticAck;
   startSample: number;
   snrDb: number;
 }
@@ -32,29 +50,24 @@ function bytesToBitsMsb(bytes: Uint8Array): Uint8Array {
   return bits;
 }
 
-/**
- * Modulates a 93-byte Chirplet packet into a continuous-phase PCM Float32Array FSK waveform.
- * Frame format: [lead-in 0xAA bytes] + [0xAA, 0x55, 0x5D] + [93-byte packet] + [1 trailing byte].
- * Applies a 10ms fade-in/fade-out ramp to prevent speaker pop transients.
- */
-export function modulateFsk(packet: Uint8Array, options: FskOptions = {}): Float32Array {
-  if (packet.length !== PACKET_LENGTH) {
-    throw new Error(`FSK payload must be ${PACKET_LENGTH} bytes, got ${packet.length}`);
-  }
-
+function modulateFrame(
+  preamble: Uint8Array,
+  payload: Uint8Array,
+  options: FskOptions = {}
+): Float32Array {
   const sampleRate = options.sampleRate ?? FSK_DEFAULT_SAMPLE_RATE;
   const baudRate = options.baudRate ?? FSK_BAUD_RATE;
   const freqZero = options.freqZero ?? FSK_FREQ_ZERO;
   const freqOne = options.freqOne ?? FSK_FREQ_ONE;
   const amplitude = options.amplitude ?? 0.85;
-  const leadInBytes = options.leadInBytes ?? 4; // ~213ms alternating tone lets speaker/mic AGC settle
+  const leadInBytes = options.leadInBytes ?? 4;
 
-  const frame = new Uint8Array(leadInBytes + FSK_PREAMBLE.length + packet.length + 1);
+  const frame = new Uint8Array(leadInBytes + preamble.length + payload.length + 1);
   for (let i = 0; i < leadInBytes; i++) {
     frame[i] = 0xaa;
   }
-  frame.set(FSK_PREAMBLE, leadInBytes);
-  frame.set(packet, leadInBytes + FSK_PREAMBLE.length);
+  frame.set(preamble, leadInBytes);
+  frame.set(payload, leadInBytes + preamble.length);
   frame[frame.length - 1] = 0x55;
 
   const bits = bytesToBitsMsb(frame);
@@ -89,6 +102,39 @@ export function modulateFsk(packet: Uint8Array, options: FskOptions = {}): Float
   return pcm;
 }
 
+/**
+ * Modulates a 93-byte (raw) or 109-byte (RS-FEC) Chirplet payment packet into a continuous-phase
+ * PCM Float32Array FSK waveform. Pass `{ fec: true }` with a 93-byte packet to RS-encode automatically.
+ */
+export function modulateFsk(packet: Uint8Array, options: FskOptions = {}): Float32Array {
+  if (packet.length === RS_CODEWORD_LEN) {
+    return modulateFrame(FSK_PREAMBLE_RS, packet, options);
+  }
+  if (packet.length !== PACKET_LENGTH) {
+    throw new Error(
+      `FSK payload must be ${PACKET_LENGTH} (raw) or ${RS_CODEWORD_LEN} (RS-FEC) bytes, got ${packet.length}`
+    );
+  }
+  if (options.fec) {
+    const codeword = rsEncode(packet);
+    return modulateFrame(FSK_PREAMBLE_RS, codeword, options);
+  }
+  return modulateFrame(FSK_PREAMBLE_RAW, packet, options);
+}
+
+/**
+ * Modulates a 14-byte Two-Way Acoustic ACK frame (preamble 0xAA 0x55 0x0E, ~1.0s @ 150 bps).
+ */
+export function modulateAckFsk(ackBytes: Uint8Array, options: FskOptions = {}): Float32Array {
+  if (ackBytes.length !== ACK_LENGTH) {
+    throw new Error(`ACK payload must be ${ACK_LENGTH} bytes, got ${ackBytes.length}`);
+  }
+  return modulateFrame(FSK_PREAMBLE_ACK, ackBytes, {
+    leadInBytes: 2,
+    ...options,
+  });
+}
+
 // Cache Hann windows by length so Goertzel avoids per-call trig allocations
 const hannCache = new Map<number, Float32Array>();
 function getHannWindow(length: number): Float32Array {
@@ -106,8 +152,6 @@ function getHannWindow(length: number): Float32Array {
 
 /**
  * Hann-windowed Goertzel single-frequency power estimator over a PCM slice.
- * Windowing drops spectral sidelobes from -13 dB to -31 dB, greatly reducing
- * 1200 Hz <-> 1800 Hz bleed under room reverberation and speaker distortion.
  */
 export function goertzelPower(
   samples: Float32Array,
@@ -132,14 +176,97 @@ export function goertzelPower(
   return Math.max(0, q1 * q1 + q2 * q2 - coeff * q1 * q2);
 }
 
-const PREAMBLE_BITS = bytesToBitsMsb(FSK_PREAMBLE); // 24 bits: 0xAA, 0x55, 0x5D
+const PREAMBLE_BITS_RAW = bytesToBitsMsb(FSK_PREAMBLE_RAW);
+const PREAMBLE_BITS_RS = bytesToBitsMsb(FSK_PREAMBLE_RS);
+const PREAMBLE_BITS_ACK = bytesToBitsMsb(FSK_PREAMBLE_ACK);
+
+function extractBytesWithPll(
+  samples: Float32Array,
+  startSample: number,
+  preambleBits: Uint8Array,
+  payloadByteLen: number,
+  spb: number,
+  eqRatio: number,
+  freqZero: number,
+  freqOne: number,
+  sampleRate: number
+): { bytes: Uint8Array; snrDb: number } | null {
+  const winOffset = Math.floor(spb * 0.08);
+  const winLen = Math.max(8, Math.floor(spb * 0.84));
+  const nudgeDelta = Math.max(1, Math.round(spb * 0.12));
+
+  // Per-tone EQ gain calibration directly from the 24-bit preamble
+  let preSum0 = 0;
+  let preCnt0 = 0;
+  let preSum1 = 0;
+  let preCnt1 = 0;
+  for (let k = 0; k < preambleBits.length; k++) {
+    const pos = Math.round(startSample + k * spb) + winOffset;
+    if (pos < 0 || pos + winLen > samples.length) return null;
+    if (preambleBits[k] === 0) {
+      preSum0 += Math.sqrt(goertzelPower(samples, pos, winLen, freqZero, sampleRate));
+      preCnt0++;
+    } else {
+      preSum1 += Math.sqrt(goertzelPower(samples, pos, winLen, freqOne, sampleRate));
+      preCnt1++;
+    }
+  }
+  const localEq =
+    preCnt0 > 0 && preCnt1 > 0 && preSum1 > 1e-9
+      ? Math.pow(preSum0 / preCnt0 / (preSum1 / preCnt1), 2)
+      : eqRatio;
+  // Wide physical EQ range (-24 dB to +24 dB) to handle extreme +/-18 dB speaker tilt
+  const clampedEq = Math.max(0.004, Math.min(256, localEq));
+
+  let cursor = startSample + preambleBits.length * spb;
+  const bytes = new Uint8Array(payloadByteLen);
+  let signalSum = 0;
+  let noiseSum = 0;
+  let prevBit = preambleBits[preambleBits.length - 1];
+
+  for (let byteIdx = 0; byteIdx < payloadByteLen; byteIdx++) {
+    let byteVal = 0;
+    for (let bit = 0; bit < 8; bit++) {
+      const pos = Math.round(cursor) + winOffset;
+      if (pos < 0 || pos + winLen > samples.length) {
+        return null;
+      }
+      const p0 = goertzelPower(samples, pos, winLen, freqZero, sampleRate);
+      const p1 = goertzelPower(samples, pos, winLen, freqOne, sampleRate) * clampedEq;
+      const isOne = p1 > p0 ? 1 : 0;
+      byteVal = (byteVal << 1) | isOne;
+      signalSum += Math.max(p0, p1);
+      noiseSum += Math.min(p0, p1) + 1e-12;
+
+      if (
+        isOne !== prevBit &&
+        pos - nudgeDelta >= 0 &&
+        pos + nudgeDelta + winLen <= samples.length
+      ) {
+        const targetFreq = isOne === 1 ? freqOne : freqZero;
+        const early = goertzelPower(samples, pos - nudgeDelta, winLen, targetFreq, sampleRate);
+        const late = goertzelPower(samples, pos + nudgeDelta, winLen, targetFreq, sampleRate);
+        if (late > early * 1.08) {
+          cursor += spb * 0.04;
+        } else if (early > late * 1.08) {
+          cursor -= spb * 0.04;
+        }
+      }
+      prevBit = isOne;
+      cursor += spb;
+    }
+    bytes[byteIdx] = byteVal;
+  }
+
+  const snrDb = 10 * Math.log10(signalSum / noiseSum);
+  return { bytes, snrDb: Number.isFinite(snrDb) ? snrDb : 60 };
+}
 
 /**
- * Real-world acoustic FSK demodulator with:
- * - Hann-windowed Goertzel dual-tone detection
- * - Automatic per-tone EQ gain calibration (cancels phone/laptop speaker tilt)
- * - Early-late symbol timing PLL + clock-drift tolerance (+/- 0.2%)
- * - Strict CRC-16/CCITT-FALSE verification gate
+ * Demodulates a PCM Float32Array FSK waveform using Hann-windowed Goertzel detection,
+ * automatic speaker EQ calibration, and early-late symbol timing PLL.
+ * Auto-detects both 109-byte RS(109,93) FEC frames (0xAA 0x55 0x6D) and 93-byte legacy
+ * raw frames (0xAA 0x55 0x5D).
  */
 export function demodulateFsk(
   samples: Float32Array,
@@ -150,122 +277,89 @@ export function demodulateFsk(
   const freqZero = options.freqZero ?? FSK_FREQ_ZERO;
   const freqOne = options.freqOne ?? FSK_FREQ_ONE;
 
-  const baseSamplesPerBit = sampleRate / baudRate;
-  const totalFrameBits = PREAMBLE_BITS.length + PACKET_LENGTH * 8; // 24 + 744 = 768 bits
-  const minSamplesNeeded = Math.ceil(totalFrameBits * baseSamplesPerBit * 0.995);
+  const baseSpb = sampleRate / baudRate;
+  const rawFrameBits = PREAMBLE_BITS_RAW.length + PACKET_LENGTH * 8; // 768
+  const rsFrameBits = PREAMBLE_BITS_RS.length + RS_CODEWORD_LEN * 8; // 896
+  const minSamplesNeeded = Math.ceil(rawFrameBits * baseSpb * 0.99);
 
   if (samples.length < minSamplesNeeded) {
     return null;
   }
 
-  // Decode a 93-byte payload starting at `startSample` with optional EQ ratio & clock-rate factor,
-  // plus closed-loop transition timing tracking (early-late PLL) for crystal drift resilience.
-  const tryDecodeAt = (
+  const tryDecodeCandidate = (
     startSample: number,
+    isRs: boolean,
     spb: number,
-    eqRatio: number
+    globalEq: number
   ): FskDemodulateResult | null => {
-    const winOffset = Math.floor(spb * 0.08);
-    const winLen = Math.max(8, Math.floor(spb * 0.84));
-    const nudgeDelta = Math.max(1, Math.round(spb * 0.12));
-
-    // Re-estimate per-tone EQ gain directly from the 24-bit preamble (12 zeros, 12 ones)
-    let preSum0 = 0;
-    let preCnt0 = 0;
-    let preSum1 = 0;
-    let preCnt1 = 0;
-    for (let k = 0; k < PREAMBLE_BITS.length; k++) {
-      const pos = Math.round(startSample + k * spb) + winOffset;
-      if (pos < 0 || pos + winLen > samples.length) return null;
-      if (PREAMBLE_BITS[k] === 0) {
-        preSum0 += Math.sqrt(goertzelPower(samples, pos, winLen, freqZero, sampleRate));
-        preCnt0++;
-      } else {
-        preSum1 += Math.sqrt(goertzelPower(samples, pos, winLen, freqOne, sampleRate));
-        preCnt1++;
-      }
-    }
-    const localEq =
-      preCnt0 > 0 && preCnt1 > 0 && preSum1 > 1e-9
-        ? Math.pow(preSum0 / preCnt0 / (preSum1 / preCnt1), 2)
-        : eqRatio;
-    // Clamp EQ gain to a safe physical range (-18 dB to +18 dB)
-    const clampedEq = Math.max(0.015, Math.min(64, localEq));
-
-    let cursor = startSample + PREAMBLE_BITS.length * spb;
-    const packet = new Uint8Array(PACKET_LENGTH);
-    let signalSum = 0;
-    let noiseSum = 0;
-    let prevBit = PREAMBLE_BITS[PREAMBLE_BITS.length - 1];
-
-    for (let byteIdx = 0; byteIdx < PACKET_LENGTH; byteIdx++) {
-      let byteVal = 0;
-      for (let bit = 0; bit < 8; bit++) {
-        const pos = Math.round(cursor) + winOffset;
-        if (pos < 0 || pos + winLen > samples.length) {
-          return null;
-        }
-        const p0 = goertzelPower(samples, pos, winLen, freqZero, sampleRate);
-        const p1 = goertzelPower(samples, pos, winLen, freqOne, sampleRate) * clampedEq;
-        const isOne = p1 > p0 ? 1 : 0;
-        byteVal = (byteVal << 1) | isOne;
-        signalSum += Math.max(p0, p1);
-        noiseSum += Math.min(p0, p1) + 1e-12;
-
-        // Early-late timing nudge on bit transitions to lock onto drifted device clocks
-        if (isOne !== prevBit && pos - nudgeDelta >= 0 && pos + nudgeDelta + winLen <= samples.length) {
-          const targetFreq = isOne === 1 ? freqOne : freqZero;
-          const early = goertzelPower(samples, pos - nudgeDelta, winLen, targetFreq, sampleRate);
-          const late = goertzelPower(samples, pos + nudgeDelta, winLen, targetFreq, sampleRate);
-          if (late > early * 1.08) {
-            cursor += spb * 0.04;
-          } else if (early > late * 1.08) {
-            cursor -= spb * 0.04;
-          }
-        }
-        prevBit = isOne;
-        cursor += spb;
-      }
-      packet[byteIdx] = byteVal;
-    }
-
-    const expectedCrc = (packet[91] << 8) | packet[92];
-    const actualCrc = crc16CcittFalse(packet.subarray(0, 91));
-    if (expectedCrc !== actualCrc) {
-      return null;
-    }
-
-    const snrDb = 10 * Math.log10(signalSum / noiseSum);
-    return {
-      packet,
+    const preambleBits = isRs ? PREAMBLE_BITS_RS : PREAMBLE_BITS_RAW;
+    const payloadLen = isRs ? RS_CODEWORD_LEN : PACKET_LENGTH;
+    const extracted = extractBytesWithPll(
+      samples,
       startSample,
-      snrDb: Number.isFinite(snrDb) ? snrDb : 60,
-    };
+      preambleBits,
+      payloadLen,
+      spb,
+      globalEq,
+      freqZero,
+      freqOne,
+      sampleRate
+    );
+    if (!extracted) return null;
+
+    if (isRs) {
+      try {
+        const healed = rsDecode(extracted.bytes);
+        const pkt = healed.data;
+        const expectedCrc = (pkt[91] << 8) | pkt[92];
+        const actualCrc = crc16CcittFalse(pkt.subarray(0, 91));
+        if (expectedCrc !== actualCrc) return null;
+        return {
+          packet: pkt,
+          codeword: extracted.bytes,
+          startSample,
+          snrDb: extracted.snrDb,
+          fecProtected: true,
+          correctedBytes: healed.correctedBytes,
+          errorPositions: healed.errorPositions,
+        };
+      } catch {
+        return null;
+      }
+    } else {
+      const pkt = extracted.bytes;
+      const expectedCrc = (pkt[91] << 8) | pkt[92];
+      const actualCrc = crc16CcittFalse(pkt.subarray(0, 91));
+      if (expectedCrc !== actualCrc) return null;
+      return {
+        packet: pkt,
+        startSample,
+        snrDb: extracted.snrDb,
+        fecProtected: false,
+        correctedBytes: 0,
+        errorPositions: [],
+      };
+    }
   };
 
-  // Coarse + fine phase scan with automatic global per-tone power equalization
-  const winOffset = Math.floor(baseSamplesPerBit * 0.08);
-  const winLen = Math.max(8, Math.floor(baseSamplesPerBit * 0.84));
+  const winOffset = Math.floor(baseSpb * 0.08);
+  const winLen = Math.max(8, Math.floor(baseSpb * 0.84));
   const phases = 8;
-  const phaseStep = baseSamplesPerBit / phases;
+  const phaseStep = baseSpb / phases;
+  const rateFactors = [1.0, 0.9975, 1.0025, 0.995, 1.005, 0.996, 1.004, 0.999, 1.001];
 
   for (let p = 0; p < phases; p++) {
     const phaseOffset = Math.round(p * phaseStep);
-    const numSymbols = Math.floor(
-      (samples.length - phaseOffset - winOffset - winLen) / baseSamplesPerBit
-    );
-    if (numSymbols < totalFrameBits) {
-      continue;
-    }
+    const numSymbols = Math.floor((samples.length - phaseOffset - winOffset - winLen) / baseSpb);
+    if (numSymbols < rawFrameBits) continue;
 
-    // Measure raw p0 & p1 arrays once per phase and compute global tone EQ ratio
     const p0Arr = new Float32Array(numSymbols);
     const p1Arr = new Float32Array(numSymbols);
     let total0 = 0;
     let total1 = 0;
 
     for (let i = 0; i < numSymbols; i++) {
-      const pos = phaseOffset + Math.round(i * baseSamplesPerBit) + winOffset;
+      const pos = phaseOffset + Math.round(i * baseSpb) + winOffset;
       const e0 = goertzelPower(samples, pos, winLen, freqZero, sampleRate);
       const e1 = goertzelPower(samples, pos, winLen, freqOne, sampleRate);
       p0Arr[i] = e0;
@@ -275,39 +369,143 @@ export function demodulateFsk(
     }
 
     const globalEq = total1 > 1e-9 ? Math.pow(total0 / total1, 2) : 1;
-    const clampedGlobalEq = Math.max(0.015, Math.min(64, globalEq));
+    const clampedGlobalEq = Math.max(0.004, Math.min(256, globalEq));
 
     const bitStream = new Uint8Array(numSymbols);
     for (let i = 0; i < numSymbols; i++) {
       bitStream[i] = p1Arr[i] * clampedGlobalEq > p0Arr[i] ? 1 : 0;
     }
 
-    // Search for the 24-bit preamble 0xAA 0x55 0x5D (allow up to 2 bit errors on noisy preamble)
-    const maxStartSym = numSymbols - totalFrameBits;
+    const maxStartSym = numSymbols - rawFrameBits;
     for (let sym = 0; sym <= maxStartSym; sym++) {
-      let mismatches = 0;
-      for (let k = 0; k < PREAMBLE_BITS.length; k++) {
-        if (bitStream[sym + k] !== PREAMBLE_BITS[k]) {
-          mismatches++;
-          if (mismatches > 2) break;
-        }
+      let misRs = 0;
+      let misRaw = 0;
+      for (let k = 0; k < 24; k++) {
+        const bit = bitStream[sym + k];
+        if (bit !== PREAMBLE_BITS_RS[k]) misRs++;
+        if (bit !== PREAMBLE_BITS_RAW[k]) misRaw++;
+        if (misRs > 2 && misRaw > 2) break;
       }
-      if (mismatches <= 2) {
-        const candidateStart = phaseOffset + Math.round(sym * baseSamplesPerBit);
-        // Try nominal clock rate first, then small fine offsets & +/-0.15% drift if needed
-        const offsets = [0, -Math.round(baseSamplesPerBit * 0.1), Math.round(baseSamplesPerBit * 0.1)];
-        const rateFactors = [1.0, 0.999, 1.001, 0.9985, 1.0015];
+
+      const candidateStart = phaseOffset + Math.round(sym * baseSpb);
+
+      if (misRs <= 2 && sym + rsFrameBits <= numSymbols + 6) {
+        const offsets = [0, -Math.round(baseSpb * 0.12), Math.round(baseSpb * 0.12)];
         for (const rate of rateFactors) {
           for (const off of offsets) {
-            const decoded = tryDecodeAt(
+            const decoded = tryDecodeCandidate(
               candidateStart + off,
-              baseSamplesPerBit * rate,
+              true,
+              baseSpb * rate,
               clampedGlobalEq
             );
-            if (decoded) {
-              return decoded;
-            }
+            if (decoded) return decoded;
           }
+        }
+      }
+
+      if (misRaw <= 2) {
+        const offsets = [0, -Math.round(baseSpb * 0.1), Math.round(baseSpb * 0.1)];
+        for (const rate of rateFactors) {
+          for (const off of offsets) {
+            const decoded = tryDecodeCandidate(
+              candidateStart + off,
+              false,
+              baseSpb * rate,
+              clampedGlobalEq
+            );
+            if (decoded) return decoded;
+          }
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Demodulates a 14-byte Two-Way Acoustic ACK frame (preamble 0xAA 0x55 0x0E).
+ */
+export function demodulateAckFsk(
+  samples: Float32Array,
+  options: FskOptions = {}
+): AckDemodulateResult | null {
+  const sampleRate = options.sampleRate ?? FSK_DEFAULT_SAMPLE_RATE;
+  const baudRate = options.baudRate ?? FSK_BAUD_RATE;
+  const freqZero = options.freqZero ?? FSK_FREQ_ZERO;
+  const freqOne = options.freqOne ?? FSK_FREQ_ONE;
+
+  const baseSpb = sampleRate / baudRate;
+  const ackFrameBits = PREAMBLE_BITS_ACK.length + ACK_LENGTH * 8; // 24 + 112 = 136 bits (~0.91s)
+  if (samples.length < Math.ceil(ackFrameBits * baseSpb * 0.98)) {
+    return null;
+  }
+
+  const winOffset = Math.floor(baseSpb * 0.08);
+  const winLen = Math.max(8, Math.floor(baseSpb * 0.84));
+  const phases = 8;
+  const phaseStep = baseSpb / phases;
+
+  for (let p = 0; p < phases; p++) {
+    const phaseOffset = Math.round(p * phaseStep);
+    const numSymbols = Math.floor((samples.length - phaseOffset - winOffset - winLen) / baseSpb);
+    if (numSymbols < ackFrameBits) continue;
+
+    const p0Arr = new Float32Array(numSymbols);
+    const p1Arr = new Float32Array(numSymbols);
+    let total0 = 0;
+    let total1 = 0;
+    for (let i = 0; i < numSymbols; i++) {
+      const pos = phaseOffset + Math.round(i * baseSpb) + winOffset;
+      const e0 = goertzelPower(samples, pos, winLen, freqZero, sampleRate);
+      const e1 = goertzelPower(samples, pos, winLen, freqOne, sampleRate);
+      p0Arr[i] = e0;
+      p1Arr[i] = e1;
+      total0 += Math.sqrt(e0);
+      total1 += Math.sqrt(e1);
+    }
+
+    const globalEq = total1 > 1e-9 ? Math.pow(total0 / total1, 2) : 1;
+    const clampedGlobalEq = Math.max(0.004, Math.min(256, globalEq));
+
+    const bitStream = new Uint8Array(numSymbols);
+    for (let i = 0; i < numSymbols; i++) {
+      bitStream[i] = p1Arr[i] * clampedGlobalEq > p0Arr[i] ? 1 : 0;
+    }
+
+    const maxStartSym = numSymbols - ackFrameBits;
+    for (let sym = 0; sym <= maxStartSym; sym++) {
+      let mismatches = 0;
+      for (let k = 0; k < 24; k++) {
+        if (bitStream[sym + k] !== PREAMBLE_BITS_ACK[k]) {
+          mismatches++;
+          if (mismatches > 1) break;
+        }
+      }
+      if (mismatches <= 1) {
+        const candidateStart = phaseOffset + Math.round(sym * baseSpb);
+        const extracted = extractBytesWithPll(
+          samples,
+          candidateStart,
+          PREAMBLE_BITS_ACK,
+          ACK_LENGTH,
+          baseSpb,
+          clampedGlobalEq,
+          freqZero,
+          freqOne,
+          sampleRate
+        );
+        if (!extracted) continue;
+        try {
+          const ack = unpackAck(extracted.bytes);
+          return {
+            ack,
+            startSample: candidateStart,
+            snrDb: extracted.snrDb,
+          };
+        } catch {
+          // keep scanning
         }
       }
     }

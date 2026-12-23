@@ -14,7 +14,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "node --test --import tsx src/packet.test.ts src/fsk.test.ts"
+    "test": "node --test --import tsx src/packet.test.ts src/rs.test.ts src/ack.test.ts src/fsk.test.ts"
   },
   "dependencies": {},
   "devDependencies": {

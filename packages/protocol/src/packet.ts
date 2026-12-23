@@ -1,4 +1,7 @@
+import { RS_CODEWORD_LEN, rsDecode, rsEncode } from "./rs.js";
+
 export const PACKET_LENGTH = 93;
+export const RS_PACKET_LENGTH = RS_CODEWORD_LEN; // 109
 export const HEADER_LENGTH = 27;
 export const SIGNATURE_LENGTH = 64;
 export const CRC_LENGTH = 2;
@@ -12,6 +15,7 @@ export const UNITS_PER_TOKEN = 1_000;
 
 export const SMS_PREFIX = "STL1:";
 export const SMS_TOTAL_LENGTH = 129;
+export const SMS_RS_TOTAL_LENGTH = 151; // STL1: (5) + base64url(109 bytes = 146)
 
 export interface PacketHeader {
   versionOp: number;
@@ -30,6 +34,9 @@ export interface DecodedPacket {
   computedCrc16: number;
   crcValid: boolean;
   raw: Uint8Array;
+  fecProtected?: boolean;
+  correctedBytes?: number;
+  errorPositions?: number[];
 }
 
 // Pure TypeScript synchronous SHA-256 (works identically in Node.js and Browsers)
@@ -299,13 +306,34 @@ export function inspectPacket(bytes: Uint8Array): DecodedPacket {
 }
 
 export function unpackPacket(bytes: Uint8Array): DecodedPacket {
+  if (bytes.length === RS_PACKET_LENGTH) {
+    const healed = rsDecode(bytes);
+    const decoded = inspectPacket(healed.data);
+    if (!decoded.crcValid) {
+      throw new Error(
+        `CRC-16 mismatch after RS decode: packet=0x${decoded.crc16.toString(16).padStart(4, "0")}, computed=0x${decoded.computedCrc16.toString(16).padStart(4, "0")}`
+      );
+    }
+    return {
+      ...decoded,
+      fecProtected: true,
+      correctedBytes: healed.correctedBytes,
+      errorPositions: healed.errorPositions,
+    };
+  }
+
   const decoded = inspectPacket(bytes);
   if (!decoded.crcValid) {
     throw new Error(
       `CRC-16 mismatch: packet=0x${decoded.crc16.toString(16).padStart(4, "0")}, computed=0x${decoded.computedCrc16.toString(16).padStart(4, "0")}`
     );
   }
-  return decoded;
+  return {
+    ...decoded,
+    fecProtected: false,
+    correctedBytes: 0,
+    errorPositions: [],
+  };
 }
 
 const B64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -372,11 +400,17 @@ export function base64UrlToBytes(str: string): Uint8Array {
   return out;
 }
 
-export function encodeSms(packet: Uint8Array): string {
-  if (packet.length !== PACKET_LENGTH) {
-    throw new Error(`SMS packet must be ${PACKET_LENGTH} bytes, got ${packet.length}`);
+export function encodeSms(packet: Uint8Array, options?: { fec?: boolean }): string {
+  if (packet.length === RS_PACKET_LENGTH) {
+    return `${SMS_PREFIX}${bytesToBase64Url(packet)}`;
   }
-  return `${SMS_PREFIX}${bytesToBase64Url(packet)}`;
+  if (packet.length !== PACKET_LENGTH) {
+    throw new Error(
+      `SMS packet must be ${PACKET_LENGTH} (raw) or ${RS_PACKET_LENGTH} (RS-FEC) bytes, got ${packet.length}`
+    );
+  }
+  const payload = options?.fec ? rsEncode(packet) : packet;
+  return `${SMS_PREFIX}${bytesToBase64Url(payload)}`;
 }
 
 export function decodeSms(sms: string): DecodedPacket {
