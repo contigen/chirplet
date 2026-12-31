@@ -8,34 +8,15 @@ import { AcousticStage } from "./AcousticStage";
 import { Button } from "@/components/glaze/ui/button";
 import {
   Card,
-  CardContent,
-  CardDescription,
   CardFooter,
-  CardHeader,
   CardMeta,
-  CardTitle,
 } from "@/components/glaze/ui/card";
 import { Panel } from "@/components/glaze/ui/panel";
 import { Badge } from "@/components/glaze/ui/badge";
 import { Status } from "@/components/glaze/ui/status";
 import {
-  DataList,
-  DataListItem,
-  DataListLabel,
-  DataListValue,
-} from "@/components/glaze/ui/data-list";
-import {
-  Item,
-  ItemActions,
-  ItemContent,
-  ItemDescription,
-  ItemGroup,
-  ItemTitle,
-} from "@/components/glaze/ui/item";
-import {
   Icon,
   ArrowRight,
-  ArrowUpRight,
   External,
   FileAudio,
   Microphone,
@@ -53,12 +34,55 @@ const BATCH_TX_HASH = "8afc6f51f6e91e22ed6c9e566f75713f50687ff7f6bff923cb7263fdf
 const DEPOSIT_TX_HASH = "21d175e684babbaeebb2df68e3847538031bf4665a3bda3d4a1073e6684e3750";
 
 const BENCHMARK_ROWS = [
-  { profile: "1. Clean loopback", raw: "100% (20/20)", rs: "100% (20/20)", healed: "0.00 B/pkt" },
-  { profile: "2. Room noise (15 dB AWGN)", raw: "100% (20/20)", rs: "100% (20/20)", healed: "0.00 B/pkt" },
-  { profile: "3. Street market (8 dB AWGN)", raw: "100% (20/20)", rs: "100% (20/20)", healed: "0.00 B/pkt" },
-  { profile: "4. Speaker tilt (±18 dB)", raw: "100% (20/20)", rs: "100% (20/20)", healed: "0.00 B/pkt" },
-  { profile: "5. ±0.5% drift + 4 burst errors", raw: "0% (0/20)", rs: "100% (20/20)", healed: "4.00 B/pkt" },
+  { profile: "Clean loopback", raw: "20/20", rs: "20/20", healed: "0.00 B", highlight: false },
+  { profile: "Room noise (15 dB AWGN)", raw: "20/20", rs: "20/20", healed: "0.00 B", highlight: false },
+  { profile: "Street market (8 dB AWGN)", raw: "20/20", rs: "20/20", healed: "0.00 B", highlight: false },
+  { profile: "Speaker tilt (±18 dB)", raw: "20/20", rs: "20/20", healed: "0.00 B", highlight: false },
+  { profile: "±0.5% clock drift + 4 burst errors", raw: "0/20", rs: "20/20", healed: "4.00 B", highlight: true },
 ] as const;
+
+const SURFACES = [
+  {
+    href: "/studio",
+    path: "/studio",
+    title: "Judge Studio",
+    badge: "Best first look",
+    badgeVariant: "ok" as const,
+    icon: Terminal,
+    summary:
+      "Split-screen Offline Phone and Merchant Relay with silent PCM loopback, 1-click 4-byte RS self-heal, two-way ACK, and atomic batching.",
+  },
+  {
+    href: "/phone",
+    path: "/phone",
+    title: "Offline Phone PWA",
+    badge: "Service Worker cached",
+    badgeVariant: "neutral" as const,
+    icon: Send,
+    summary:
+      "Runs after a hard refresh in Airplane Mode. Includes CAP-0084 W... receive QR, optional Freighter deposit/withdraw, FSK chirp, SMS, and 12s ACK listener.",
+  },
+  {
+    href: "/relay",
+    path: "/relay",
+    title: "Merchant Relay",
+    badge: "TwiML ready",
+    badgeVariant: "neutral" as const,
+    icon: Microphone,
+    summary:
+      "Counter terminal with live bandpass mic capture, auto-chirp 14-byte ACK, live kiosk earnings counter, and Twilio / Africa's Talking SMS webhook.",
+  },
+  {
+    href: "/claim",
+    path: "/claim",
+    title: "Claim Audio Note",
+    badge: "Async cash note",
+    badgeVariant: "neutral" as const,
+    icon: FileAudio,
+    summary:
+      "Drop a shared 6-second .WAV payment chirp or paste an STL1 link received over WhatsApp or SMS and settle it on Stellar anytime.",
+  },
+];
 
 function buildDemoSamplePacket(): Uint8Array {
   const sig = new Uint8Array(64);
@@ -126,208 +150,179 @@ export function LandingPage() {
 
   return (
     <AppShell vaultContractId={vaultContractId}>
-      <div className="flex flex-col gap-10 pb-8">
-        {/* HERO SECTION */}
-        <section className="grid grid-cols-1 items-center gap-8 pt-2 lg:grid-cols-12">
-          <div className="flex flex-col gap-5 lg:col-span-6">
-            <div className="flex flex-wrap items-center gap-2">
-              <Status status="ok" size="sm">
-                Live on Stellar Protocol 30 Testnet
-              </Status>
-              <Badge>CAP-0084 W... Vault</Badge>
-              <Badge>RS(109, 93) FEC</Badge>
-            </div>
-
-            <div className="flex flex-col gap-3">
-              <h1 className="type-title text-text-1">
-                Pay offline by sound or single SMS. Settle on Stellar.
-              </h1>
-              <p className="max-w-(--measure) type-body text-text-2">
-                Built for emerging-market shoppers and corner kiosks where mobile data drops out
-                and today&apos;s only offline rail is custodial mobile money. Sign a 93-byte
-                Ed25519 payment in Airplane Mode, chirp it through market noise, and receive a
-                1-second acoustic receipt back on-chain.
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5">
-              <Button
-                variant="primary"
-                size="lg"
-                render={<Link href="/studio" />}
-                nativeButton={false}
-              >
-                Open interactive Studio
-                <Icon icon={ArrowRight} size={14} />
-              </Button>
-              <Button
-                variant="secondary"
-                size="lg"
-                render={<Link href="/phone" />}
-                nativeButton={false}
-              >
-                Launch Offline Phone PWA
-              </Button>
-              <Button
-                variant="ghost"
-                size="lg"
-                render={<Link href="/relay" />}
-                nativeButton={false}
-              >
-                Merchant Relay
-              </Button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3 border-t border-line-faint pt-4 sm:grid-cols-4">
-              <div>
-                <div className="data type-heading text-text-1">109 B</div>
-                <div className="type-caption text-text-2">RS-FEC wire packet</div>
-              </div>
-              <div>
-                <div className="data type-heading text-ok-text">100%</div>
-                <div className="type-caption text-text-2">100-pkt noise recovery</div>
-              </div>
-              <div>
-                <div className="data type-heading text-text-1">1.0 s</div>
-                <div className="type-caption text-text-2">Two-way acoustic ACK</div>
-              </div>
-              <div>
-                <div className="data type-heading text-text-1">151 ch</div>
-                <div className="type-caption text-text-2">Fits 1 GSM SMS</div>
-              </div>
-            </div>
+      <div className="flex flex-col">
+        {/* 1. SPACIOUS CENTERED EDITORIAL HERO */}
+        <section className="mx-auto flex w-full max-w-3xl flex-col items-center gap-6 py-12 text-center sm:py-16">
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <Status status="ok" size="sm">
+              Live on Stellar Protocol 30 Testnet
+            </Status>
+            <Badge>CAP-0084 W... Vault</Badge>
+            <Badge>RS(109, 93) FEC</Badge>
           </div>
 
-          {/* RIGHT HERO: LIVE MARKET CHECKOUT STAGE */}
-          <div className="lg:col-span-6">
-            <AcousticStage state={playingSample ? "active" : "idle"} levels={liveLevels}>
-              <Card>
-                <Panel className="flex flex-col gap-3 p-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <Status status={playingSample ? "running" : "ok"} size="sm" live>
-                      {playingSample
-                        ? "Playing 1200/1800 Hz RS-FEC chirp"
-                        : "Market counter flow · Live protocol"}
-                    </Status>
-                    <Badge variant="ok">+0.001 CHIRP relay fee</Badge>
-                  </div>
-
-                  <div className="flex items-baseline justify-between gap-2 border-b border-line-faint pb-3">
-                    <div>
-                      <div className="type-caption text-text-2">Offline buyer to kiosk</div>
-                      <div className="data mt-0.5 flex items-baseline gap-2">
-                        <span className="type-title text-text-1">12.50</span>
-                        <span className="type-label text-ok-text">CHIRP</span>
-                      </div>
-                    </div>
-                    <Badge>0xAA 0x55 0x6D</Badge>
-                  </div>
-
-                  <DataList variant="plain">
-                    <DataListItem>
-                      <DataListLabel>Buyer (Airplane Mode)</DataListLabel>
-                      <DataListValue>
-                        Amara · <span className="mono">mux 1001</span> (CAP-0084{" "}
-                        <span className="mono">W...</span>)
-                      </DataListValue>
-                    </DataListItem>
-                    <DataListItem>
-                      <DataListLabel>Merchant Relay (4G)</DataListLabel>
-                      <DataListValue>
-                        Kofi&apos;s Kiosk · <span className="mono">mux 2002</span>
-                      </DataListValue>
-                    </DataListItem>
-                    <DataListItem>
-                      <DataListLabel>Noise protection</DataListLabel>
-                      <DataListValue>RS(109, 93) heals up to 8 corrupted bytes</DataListValue>
-                    </DataListItem>
-                    <DataListItem>
-                      <DataListLabel>Offline receipt</DataListLabel>
-                      <DataListValue>
-                        14-byte ACK chirp (<span className="mono">0xAA 0x55 0x0E</span>)
-                      </DataListValue>
-                    </DataListItem>
-                  </DataList>
-                </Panel>
-
-                <CardFooter className="flex-wrap">
-                  <CardMeta>1200 / 1800 Hz · 150 bps FSK</CardMeta>
-                  <Button variant="secondary" size="sm" onClick={toggleSampleChirp}>
-                    <Icon icon={playingSample ? Stop : Play} size={12} />
-                    {playingSample ? "Stop chirp" : "Hear sample chirp"}
-                  </Button>
-                  <Button
-                    variant="confirm"
-                    size="sm"
-                    render={<Link href="/studio" />}
-                    nativeButton={false}
-                  >
-                    Try live settlement
-                    <Icon icon={ArrowUpRight} size={12} />
-                  </Button>
-                </CardFooter>
-              </Card>
-            </AcousticStage>
-          </div>
-        </section>
-
-        {/* USER STORY: AMARA & KOFI */}
-        <section className="flex flex-col gap-4">
-          <div className="flex flex-col gap-1">
-            <h2 className="type-heading text-text-1">
-              Built for the cash belt, not just fiber Wi-Fi
-            </h2>
-            <p className="max-w-(--measure) type-body-sm text-text-2">
-              In open-air markets across Lagos, Nairobi, and Manila, mobile data drops mid-checkout
-              and telco USSD wallets take 2–5% fees with full custody. Every layer of Chirplet is
-              designed around one real daily transaction.
+          <div className="flex flex-col items-center gap-4">
+            <h1 className="type-title text-text-1">
+              Pay offline by sound or single SMS.
+              <br />
+              Settle on Stellar.
+            </h1>
+            <p className="max-w-xl type-body text-text-2">
+              Built for emerging-market shoppers and corner kiosks where mobile data drops out and
+              today&apos;s only offline rail is custodial mobile money. Sign a 93-byte Ed25519
+              payment in Airplane Mode, chirp it through market noise, and receive a 1-second
+              acoustic settlement receipt back.
             </p>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-            <Card>
-              <Panel className="flex h-full flex-col gap-2.5 p-4">
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+            <Button
+              variant="primary"
+              size="lg"
+              render={<Link href="/studio" />}
+              nativeButton={false}
+            >
+              Open interactive Studio
+              <Icon icon={ArrowRight} size={14} />
+            </Button>
+            <Button
+              variant="secondary"
+              size="lg"
+              render={<Link href="/phone" />}
+              nativeButton={false}
+            >
+              Launch Offline Phone PWA
+            </Button>
+            <Button
+              variant="ghost"
+              size="lg"
+              render={<Link href="/relay" />}
+              nativeButton={false}
+            >
+              Merchant Relay
+            </Button>
+          </div>
+        </section>
+
+        {/* 2. FLOATING GLAZE ACOUSTIC STAGE SHOWCASE */}
+        <section className="mx-auto w-full max-w-2xl pb-16">
+          <AcousticStage
+            state={playingSample ? "active" : "idle"}
+            levels={liveLevels}
+            className="py-10 sm:py-12"
+          >
+            <Card className="mx-auto w-full max-w-md">
+              <Panel className="flex flex-col gap-4 p-5">
                 <div className="flex items-center justify-between gap-2">
-                  <Badge>01 · Offline shopper</Badge>
-                  <Status status="ok" size="sm">
-                    Airplane Mode
+                  <Status status={playingSample ? "running" : "ok"} size="sm" live>
+                    {playingSample ? "Broadcasting 1200 / 1800 Hz" : "Market checkout · Ready"}
                   </Status>
+                  <span className="mono type-caption text-text-2">0xAA 0x55 0x6D</span>
                 </div>
-                <h3 className="type-heading-sm text-text-1">Amara pays with zero mobile data</h3>
+
+                <div className="flex items-baseline justify-between gap-4">
+                  <div className="data flex items-baseline gap-2">
+                    <span className="type-title text-text-1">12.50</span>
+                    <span className="type-label text-ok-text">CHIRP</span>
+                  </div>
+                  <span className="type-caption text-text-2">
+                    Amara (<span className="mono">1001</span>) to Kofi (<span className="mono">2002</span>)
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line-faint pt-3 type-caption text-text-2">
+                  <span>109B RS-FEC</span>
+                  <span>151-char SMS</span>
+                  <span>1.0s acoustic ACK</span>
+                  <span className="text-ok-text">+0.001 CHIRP relay fee</span>
+                </div>
+              </Panel>
+
+              <CardFooter>
+                <CardMeta>150 bps FSK · Real Web Audio</CardMeta>
+                <Button variant="secondary" size="sm" onClick={toggleSampleChirp}>
+                  <Icon icon={playingSample ? Stop : Play} size={12} />
+                  {playingSample ? "Stop chirp" : "Hear sample chirp"}
+                </Button>
+              </CardFooter>
+            </Card>
+          </AcousticStage>
+
+          {/* Clean open metric strip — no boxes */}
+          <div className="mt-8 grid grid-cols-2 gap-6 border-t border-line-faint pt-8 text-center sm:grid-cols-4">
+            <div className="flex flex-col gap-1">
+              <span className="data type-heading text-text-1">109 B</span>
+              <span className="type-caption text-text-2">RS-FEC wire packet</span>
+            </div>
+            <div className="flex flex-col gap-1">
+              <span className="data type-heading text-ok-text">100%</span>
+              <span className="type-caption text-text-2">100-pkt noise recovery</span>
+            </div>
+            <div className="flex flex-col gap-1">
+              <span className="data type-heading text-text-1">1.0 s</span>
+              <span className="type-caption text-text-2">Two-way acoustic ACK</span>
+            </div>
+            <div className="flex flex-col gap-1">
+              <span className="data type-heading text-text-1">151 ch</span>
+              <span className="type-caption text-text-2">Fits 1 GSM SMS</span>
+            </div>
+          </div>
+        </section>
+
+        {/* 3. OPEN EDITORIAL USER STORY (ZERO CARD CLUTTER) */}
+        <section className="border-t border-line-faint py-16 sm:py-20">
+          <div className="flex flex-col gap-12">
+            <div className="flex max-w-xl flex-col gap-2">
+              <span className="type-label-sm text-ok-text">The daily moment</span>
+              <h2 className="type-title text-text-1">
+                Built for the cash belt, not just fiber Wi-Fi
+              </h2>
+              <p className="type-body text-text-2">
+                In open-air markets across Lagos, Nairobi, and Manila, mobile data drops
+                mid-checkout and telco USSD wallets take 2–5% fees with full custody. Every layer
+                of Chirplet exists for one real transaction.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-10 md:grid-cols-3 md:gap-12">
+              <div className="flex flex-col gap-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="mono type-caption text-text-2">01</span>
+                  <span className="type-caption text-text-2">Offline shopper · Airplane Mode</span>
+                </div>
+                <h3 className="type-heading text-text-1">Amara pays with zero mobile data</h3>
                 <p className="type-body-sm text-text-2">
                   Amara opens the cached <span className="mono">/phone</span> PWA with no signal.
                   Her Ed25519 key stays on-device, mapped to a zero-deployment CAP-0084{" "}
                   <span className="mono">W...</span> sub-account. She taps Send, and her speaker
                   emits a 6-second RS-FEC payment chirp or generates one 151-character SMS.
                 </p>
-              </Panel>
-            </Card>
+              </div>
 
-            <Card>
-              <Panel className="flex h-full flex-col gap-2.5 p-4">
-                <div className="flex items-center justify-between gap-2">
-                  <Badge>02 · Market merchant</Badge>
-                  <Badge variant="ok">+0.001 CHIRP fee</Badge>
+              <div className="flex flex-col gap-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="mono type-caption text-text-2">02</span>
+                  <span className="type-caption text-ok-text">
+                    Market merchant · +0.001 CHIRP fee
+                  </span>
                 </div>
-                <h3 className="type-heading-sm text-text-1">
+                <h3 className="type-heading text-text-1">
                   Kofi relays, earns, and chirps a receipt
                 </h3>
                 <p className="type-body-sm text-text-2">
                   Kofi&apos;s counter phone captures the chirp through loud street noise, heals up
                   to 8 corrupted bytes via <span className="mono">RS(109, 93)</span>, settles on
                   Soroban v30, earns the on-chain relayer fee, and chirps a 1-second 14-byte ACK
-                  back so Amara sees <strong>Settled on Stellar</strong> while still offline.
+                  back so Amara sees Settled on Stellar while still offline.
                 </p>
-              </Panel>
-            </Card>
+              </div>
 
-            <Card>
-              <Panel className="flex h-full flex-col gap-2.5 p-4">
-                <div className="flex items-center justify-between gap-2">
-                  <Badge>03 · Cell tower outage</Badge>
-                  <Badge>1 atomic tx</Badge>
+              <div className="flex flex-col gap-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="mono type-caption text-text-2">03</span>
+                  <span className="type-caption text-text-2">Power cut · 1 atomic Soroban tx</span>
                 </div>
-                <h3 className="type-heading-sm text-text-1">
+                <h3 className="type-heading text-text-1">
                   Offline outbox settles in one batch
                 </h3>
                 <p className="type-body-sm text-text-2">
@@ -336,266 +331,214 @@ export function LandingPage() {
                   <span className="mono">execute_batch</span> to settle every payment atomically in
                   a single Stellar transaction.
                 </p>
-              </Panel>
-            </Card>
+              </div>
+            </div>
           </div>
         </section>
 
-        {/* PROOF GRID: BENCHMARK + LIVE TESTNET VERIFICATION */}
-        <section className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-          <Card className="lg:col-span-6">
-            <CardHeader>
-              <CardTitle>Deterministic modem stress benchmark</CardTitle>
-              <CardDescription>
-                100 synthetic 44.1 kHz FSK packets across 5 degraded acoustic channel profiles (
-                <span className="mono">npm run bench:modem</span>).
-              </CardDescription>
-            </CardHeader>
-            <CardContent flush>
-              <ItemGroup variant="plain">
-                {BENCHMARK_ROWS.map((row) => (
-                  <Item key={row.profile} size="sm">
-                    <ItemContent>
-                      <ItemTitle>{row.profile}</ItemTitle>
-                      <ItemDescription>
-                        Raw CRC-16: <span className="data">{row.raw}</span> · Avg healed:{" "}
-                        <span className="data">{row.healed}</span>
-                      </ItemDescription>
-                    </ItemContent>
-                    <ItemActions>
-                      <Badge variant="ok">RS-FEC {row.rs}</Badge>
-                    </ItemActions>
-                  </Item>
-                ))}
-              </ItemGroup>
-            </CardContent>
-            <CardFooter>
-              <CardMeta>Total: Raw 80/100 (80%) vs. RS-FEC 100/100 (100%)</CardMeta>
-              <Button
-                variant="secondary"
-                size="sm"
-                render={<Link href="/studio" />}
-                nativeButton={false}
-              >
-                <Icon icon={Sparkle} size={12} />
-                Run 4-byte self-heal live
-              </Button>
-            </CardFooter>
-          </Card>
-
-          <Card className="lg:col-span-6">
-            <CardHeader>
-              <CardTitle>Verified Stellar Testnet artifacts</CardTitle>
-              <CardDescription>
-                Every contract entrypoint, RS-FEC self-heal settlement, and atomic batch below is
-                confirmed live on Stellar Protocol 30 Testnet.
-              </CardDescription>
-            </CardHeader>
-            <CardContent flush>
-              <ItemGroup variant="plain">
-                <Item size="sm">
-                  <ItemContent>
-                    <ItemTitle>Soroban v30 Vault (CAP-0084 + execute_batch)</ItemTitle>
-                    <ItemDescription>
-                      <span className="mono">{vaultContractId}</span>
-                    </ItemDescription>
-                  </ItemContent>
-                  <ItemActions>
-                    <a
-                      href={`https://lab.stellar.org/r/testnet/contract/${vaultContractId}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 rounded-pill border border-line-faint bg-paper px-2.5 py-1 type-caption text-text-1 transition hover:border-line-control"
-                    >
-                      Stellar Lab
-                      <Icon icon={External} size={12} />
-                    </a>
-                  </ItemActions>
-                </Item>
-
-                <Item size="sm">
-                  <ItemContent>
-                    <ItemTitle>RS-FEC 4-byte self-heal settlement (12.50 CHIRP)</ItemTitle>
-                    <ItemDescription>
-                      Corrupted 4 bytes pre-modulation · Healed 4/8B · Settled live
-                    </ItemDescription>
-                  </ItemContent>
-                  <ItemActions>
-                    <a
-                      href={`https://stellar.expert/explorer/testnet/tx/${RS_HEAL_TX_HASH}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 rounded-pill border border-line-faint bg-paper px-2.5 py-1 type-caption text-text-1 transition hover:border-line-control"
-                    >
-                      <span className="mono">{RS_HEAL_TX_HASH.slice(0, 8)}...</span>
-                      <Icon icon={External} size={12} />
-                    </a>
-                  </ItemActions>
-                </Item>
-
-                <Item size="sm">
-                  <ItemContent>
-                    <ItemTitle>Atomic execute_batch (2 offline payments, 1 tx)</ItemTitle>
-                    <ItemDescription>
-                      Sequential nonces settled atomically on Stellar Testnet
-                    </ItemDescription>
-                  </ItemContent>
-                  <ItemActions>
-                    <a
-                      href={`https://stellar.expert/explorer/testnet/tx/${BATCH_TX_HASH}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 rounded-pill border border-line-faint bg-paper px-2.5 py-1 type-caption text-text-1 transition hover:border-line-control"
-                    >
-                      <span className="mono">{BATCH_TX_HASH.slice(0, 8)}...</span>
-                      <Icon icon={External} size={12} />
-                    </a>
-                  </ItemActions>
-                </Item>
-
-                <Item size="sm">
-                  <ItemContent>
-                    <ItemTitle>CAP-0084 muxed deposit (250.00 CHIRP to W...)</ItemTitle>
-                    <ItemDescription>
-                      Standard SEP-41 token deposit routed by 64-bit mux ID
-                    </ItemDescription>
-                  </ItemContent>
-                  <ItemActions>
-                    <a
-                      href={`https://stellar.expert/explorer/testnet/tx/${DEPOSIT_TX_HASH}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 rounded-pill border border-line-faint bg-paper px-2.5 py-1 type-caption text-text-1 transition hover:border-line-control"
-                    >
-                      <span className="mono">{DEPOSIT_TX_HASH.slice(0, 8)}...</span>
-                      <Icon icon={External} size={12} />
-                    </a>
-                  </ItemActions>
-                </Item>
-              </ItemGroup>
-            </CardContent>
-            <CardFooter>
-              <CardMeta>
-                Live: Soroban v30, RS-FEC, FSK, ACK, TwiML SMS · Simulated: carrier SMSC &amp; PSTN
-              </CardMeta>
-            </CardFooter>
-          </Card>
-        </section>
-
-        {/* FOUR READY-TO-TEST SURFACES */}
-        <section className="flex flex-col gap-4">
-          <div className="flex flex-col gap-1">
-            <h2 className="type-heading text-text-1">Test every surface live</h2>
-            <p className="type-body-sm text-text-2">
-              Try the split-screen Studio on one laptop, or open Phone on your mobile device in
-              Airplane Mode and Relay on your laptop for a real over-the-air acoustic checkout.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <Card>
-              <Panel className="flex h-full flex-col gap-2 p-4">
-                <div className="flex items-center justify-between">
-                  <Icon icon={Terminal} size={16} />
-                  <Badge variant="ok">Best first look</Badge>
+        {/* 4. ACOUSTIC NOISE IMMUNITY — EDITORIAL SPLIT */}
+        <section className="border-t border-line-faint py-16 sm:py-20">
+          <div className="grid grid-cols-1 items-start gap-12 lg:grid-cols-12">
+            <div className="flex flex-col gap-4 lg:col-span-5">
+              <span className="type-label-sm text-ok-text">Reed-Solomon RS(109, 93)</span>
+              <h2 className="type-title text-text-1">
+                Heals up to 8 corrupted bytes through street noise
+              </h2>
+              <p className="type-body-sm text-text-2">
+                Raw CRC-16 detects corruption and drops the payment. Wrapping the 93-byte intent in
+                16 parity symbols over GF(2⁸) lets the relay mathematically reconstruct damaged
+                bytes before touching Stellar RPC.
+              </p>
+              <div className="flex items-baseline gap-6 pt-2">
+                <div>
+                  <div className="data type-title text-ok-text">100 / 100</div>
+                  <div className="type-caption text-text-2">RS-FEC(109, 93) passed</div>
                 </div>
-                <h3 className="type-heading-sm text-text-1">Judge Studio</h3>
-                <p className="type-body-sm text-text-2">
-                  Side-by-side Offline Phone and Relay with silent loopback, 4-byte RS self-heal,
-                  ACK round-trip, and atomic batching.
-                </p>
-              </Panel>
-              <CardFooter>
-                <CardMeta>/studio</CardMeta>
+                <div>
+                  <div className="data type-title text-text-2">80 / 100</div>
+                  <div className="type-caption text-text-2">Raw CRC-16 passed</div>
+                </div>
+              </div>
+              <div className="pt-2">
                 <Button
                   variant="secondary"
-                  size="sm"
+                  size="default"
                   render={<Link href="/studio" />}
                   nativeButton={false}
                 >
-                  Open
-                  <Icon icon={ArrowRight} size={12} />
+                  <Icon icon={Sparkle} size={14} />
+                  Run 4-byte self-heal live in Studio
                 </Button>
-              </CardFooter>
-            </Card>
+              </div>
+            </div>
 
-            <Card>
-              <Panel className="flex h-full flex-col gap-2 p-4">
-                <div className="flex items-center justify-between">
-                  <Icon icon={Send} size={16} />
-                  <Badge>PWA cached</Badge>
-                </div>
-                <h3 className="type-heading-sm text-text-1">Offline Phone</h3>
-                <p className="type-body-sm text-text-2">
-                  Airplane-Mode wallet with CAP-0084 W... receive QR, Freighter deposit/withdraw,
-                  FSK chirp, SMS, and 12s ACK mic listener.
-                </p>
-              </Panel>
-              <CardFooter>
-                <CardMeta>/phone</CardMeta>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  render={<Link href="/phone" />}
-                  nativeButton={false}
-                >
-                  Open
-                  <Icon icon={ArrowRight} size={12} />
-                </Button>
-              </CardFooter>
-            </Card>
+            <div className="lg:col-span-7">
+              <Card>
+                <Panel className="p-2">
+                  <div className="grid grid-cols-12 items-center gap-2 border-b border-line-faint px-3 py-2.5 type-caption text-text-2">
+                    <span className="col-span-6">Channel profile (20 pkts each)</span>
+                    <span className="col-span-2 text-right">Raw</span>
+                    <span className="col-span-2 text-right">RS-FEC</span>
+                    <span className="col-span-2 text-right">Healed</span>
+                  </div>
+                  {BENCHMARK_ROWS.map((row) => (
+                    <div
+                      key={row.profile}
+                      className="rule-row grid grid-cols-12 items-center gap-2 px-3 py-3 type-body-sm"
+                    >
+                      <span className="col-span-6 text-text-1">{row.profile}</span>
+                      <span
+                        className={
+                          row.highlight
+                            ? "col-span-2 text-right data text-fail-text"
+                            : "col-span-2 text-right data text-text-2"
+                        }
+                      >
+                        {row.raw}
+                      </span>
+                      <span
+                        className={
+                          row.highlight
+                            ? "col-span-2 text-right data text-ok-text"
+                            : "col-span-2 text-right data text-text-1"
+                        }
+                      >
+                        {row.rs}
+                      </span>
+                      <span className="col-span-2 text-right data type-caption text-text-2">
+                        {row.healed}
+                      </span>
+                    </div>
+                  ))}
+                </Panel>
+                <CardFooter>
+                  <CardMeta>Reproducible locally via npm run bench:modem</CardMeta>
+                  <Badge variant="ok">Target ≥ 95% passed</Badge>
+                </CardFooter>
+              </Card>
+            </div>
+          </div>
+        </section>
 
-            <Card>
-              <Panel className="flex h-full flex-col gap-2 p-4">
-                <div className="flex items-center justify-between">
-                  <Icon icon={Microphone} size={16} />
-                  <Badge>TwiML ready</Badge>
-                </div>
-                <h3 className="type-heading-sm text-text-1">Merchant Relay</h3>
-                <p className="type-body-sm text-text-2">
-                  Counter terminal with bandpass mic decoder, auto-chirp 14B ACK, live relayer
-                  earnings counter, and Twilio/Africa&apos;s Talking SMS webhook.
+        {/* 5. VERIFIED STELLAR TESTNET ARTIFACTS — CALM OPEN LIST */}
+        <section className="border-t border-line-faint py-16 sm:py-20">
+          <div className="grid grid-cols-1 items-start gap-12 lg:grid-cols-12">
+            <div className="flex flex-col gap-3 lg:col-span-4">
+              <span className="type-label-sm text-ok-text">On-chain receipts</span>
+              <h2 className="type-title text-text-1">Live on Stellar Testnet</h2>
+              <p className="type-body-sm text-text-2">
+                Every contract entrypoint, RS-FEC self-heal settlement, and atomic batch below is
+                confirmed on Protocol 30 Testnet.
+              </p>
+              <div className="mt-2 flex flex-col gap-1.5 border-t border-line-faint pt-4 type-caption text-text-2">
+                <p>
+                  <span className="text-text-1">Live:</span> Soroban v30 vault, CAP-0084 muxed
+                  accounting, Ed25519 verification, RS(109, 93) FEC, FSK audio, 14B ACK, and
+                  Twilio/Africa&apos;s Talking TwiML webhook.
                 </p>
-              </Panel>
-              <CardFooter>
-                <CardMeta>/relay</CardMeta>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  render={<Link href="/relay" />}
-                  nativeButton={false}
-                >
-                  Open
-                  <Icon icon={ArrowRight} size={12} />
-                </Button>
-              </CardFooter>
-            </Card>
+                <p>
+                  <span className="text-text-1">Locally simulated:</span> Paid telecom SMSC carrier
+                  link and cellular PSTN voice call.
+                </p>
+              </div>
+            </div>
 
-            <Card>
-              <Panel className="flex h-full flex-col gap-2 p-4">
-                <div className="flex items-center justify-between">
-                  <Icon icon={FileAudio} size={16} />
-                  <Badge>Async note</Badge>
-                </div>
-                <h3 className="type-heading-sm text-text-1">Claim Audio Note</h3>
-                <p className="type-body-sm text-text-2">
-                  Drop a shared 6-second .WAV payment chirp or paste an STL1 link sent over
-                  WhatsApp or SMS and settle it on Stellar anytime.
-                </p>
-              </Panel>
-              <CardFooter>
-                <CardMeta>/claim</CardMeta>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  render={<Link href="/claim" />}
-                  nativeButton={false}
+            <div className="flex flex-col lg:col-span-8">
+              {[
+                {
+                  label: "Soroban v30 Vault Contract",
+                  detail: "CAP-0084 W... sub-accounts + execute_intent + execute_batch + withdraw",
+                  value: vaultContractId,
+                  href: `https://lab.stellar.org/r/testnet/contract/${vaultContractId}`,
+                  cta: "Stellar Lab",
+                },
+                {
+                  label: "RS-FEC 4-byte self-heal settlement",
+                  detail: "12.50 CHIRP · Corrupted 4 bytes pre-modulation · Healed 4/8B on-chain",
+                  value: RS_HEAL_TX_HASH,
+                  href: `https://stellar.expert/explorer/testnet/tx/${RS_HEAL_TX_HASH}`,
+                  cta: "StellarExpert",
+                },
+                {
+                  label: "Atomic execute_batch (2 offline payments)",
+                  detail: "6.00 CHIRP total · Sequential nonces settled atomically in 1 Soroban tx",
+                  value: BATCH_TX_HASH,
+                  href: `https://stellar.expert/explorer/testnet/tx/${BATCH_TX_HASH}`,
+                  cta: "StellarExpert",
+                },
+                {
+                  label: "CAP-0084 muxed deposit",
+                  detail: "250.00 CHIRP SEP-41 deposit routed to Alice's W... muxed address",
+                  value: DEPOSIT_TX_HASH,
+                  href: `https://stellar.expert/explorer/testnet/tx/${DEPOSIT_TX_HASH}`,
+                  cta: "StellarExpert",
+                },
+              ].map((item) => (
+                <div
+                  key={item.label}
+                  className="rule-row flex flex-col justify-between gap-3 py-4 sm:flex-row sm:items-center"
                 >
-                  Open
-                  <Icon icon={ArrowRight} size={12} />
-                </Button>
-              </CardFooter>
-            </Card>
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <span className="type-label text-text-1">{item.label}</span>
+                    <span className="type-caption text-text-2">{item.detail}</span>
+                    <span className="mono truncate type-caption text-text-2">{item.value}</span>
+                  </div>
+                  <a
+                    href={item.href}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-pill border border-line-faint bg-paper px-3 py-1.5 type-label-sm text-text-1 transition hover:border-line-control"
+                  >
+                    {item.cta}
+                    <Icon icon={External} size={12} />
+                  </a>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* 6. FOUR READY-TO-TEST SURFACES — SPACIOUS 2x2 GRID */}
+        <section className="border-t border-line-faint py-16 sm:py-20">
+          <div className="flex flex-col gap-10">
+            <div className="flex max-w-xl flex-col gap-2">
+              <span className="type-label-sm text-ok-text">Try it yourself</span>
+              <h2 className="type-title text-text-1">Four surfaces, one protocol</h2>
+              <p className="type-body-sm text-text-2">
+                Test the full loop on one laptop in Judge Studio, or put your phone in real
+                Airplane Mode on <span className="mono">/phone</span> and chirp into{" "}
+                <span className="mono">/relay</span> across the desk.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+              {SURFACES.map((surface) => (
+                <Card key={surface.href}>
+                  <Panel className="flex h-full flex-col gap-3 p-5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5">
+                        <Icon icon={surface.icon} size={16} />
+                        <h3 className="type-heading-sm text-text-1">{surface.title}</h3>
+                      </div>
+                      <Badge variant={surface.badgeVariant}>{surface.badge}</Badge>
+                    </div>
+                    <p className="type-body-sm text-text-2">{surface.summary}</p>
+                  </Panel>
+                  <CardFooter>
+                    <CardMeta>{surface.path}</CardMeta>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      render={<Link href={surface.href} />}
+                      nativeButton={false}
+                    >
+                      Open {surface.title}
+                      <Icon icon={ArrowRight} size={12} />
+                    </Button>
+                  </CardFooter>
+                </Card>
+              ))}
+            </div>
           </div>
         </section>
       </div>
