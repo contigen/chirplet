@@ -286,14 +286,33 @@ export function packPacket(header: PacketHeader, signature: Uint8Array): Uint8Ar
 }
 
 export function inspectPacket(bytes: Uint8Array): DecodedPacket {
-  if (bytes.length !== PACKET_LENGTH) {
-    throw new Error(`Invalid packet length: expected ${PACKET_LENGTH}, got ${bytes.length}`);
+  let payload93 = bytes;
+  let fecProtected = false;
+  let correctedBytes = 0;
+  let errorPositions: number[] = [];
+
+  if (bytes.length === RS_PACKET_LENGTH) {
+    fecProtected = true;
+    try {
+      const healed = rsDecode(bytes);
+      payload93 = healed.data;
+      correctedBytes = healed.correctedBytes;
+      errorPositions = healed.errorPositions;
+    } catch {
+      // Uncorrectable (>8 corrupted bytes): fall back to raw data slice for inspection
+      payload93 = bytes.subarray(0, PACKET_LENGTH);
+    }
+  } else if (bytes.length !== PACKET_LENGTH) {
+    throw new Error(
+      `Invalid packet length: expected ${PACKET_LENGTH} or ${RS_PACKET_LENGTH}, got ${bytes.length}`
+    );
   }
-  const headerBytes = bytes.slice(0, HEADER_LENGTH);
+
+  const headerBytes = payload93.slice(0, HEADER_LENGTH);
   const header = decodeHeader(headerBytes);
-  const signature = bytes.slice(HEADER_LENGTH, HEADER_LENGTH + SIGNATURE_LENGTH);
-  const crc16 = (bytes[91] << 8) | bytes[92];
-  const computedCrc16 = crc16CcittFalse(bytes.subarray(0, 91));
+  const signature = payload93.slice(HEADER_LENGTH, HEADER_LENGTH + SIGNATURE_LENGTH);
+  const crc16 = (payload93[91] << 8) | payload93[92];
+  const computedCrc16 = crc16CcittFalse(payload93.subarray(0, 91));
   return {
     header,
     headerBytes,
@@ -301,7 +320,10 @@ export function inspectPacket(bytes: Uint8Array): DecodedPacket {
     crc16,
     computedCrc16,
     crcValid: crc16 === computedCrc16,
-    raw: bytes.slice(),
+    raw: payload93.slice(),
+    fecProtected,
+    correctedBytes,
+    errorPositions,
   };
 }
 
