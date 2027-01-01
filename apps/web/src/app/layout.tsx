@@ -1,4 +1,4 @@
-import type { Metadata } from 'next'
+import type { Metadata, Viewport } from 'next'
 import localFont from 'next/font/local'
 import './globals.css'
 import '@/components/glaze/styles.css'
@@ -29,11 +29,30 @@ const geistMono = localFont({
   display: 'swap',
 })
 
+export const viewport: Viewport = {
+  width: 'device-width',
+  initialScale: 1,
+  viewportFit: 'cover',
+}
+
 export const metadata: Metadata = {
   title: 'Chirplet · Offline acoustic and SMS payments on Stellar',
   description:
     'Send non-custodial Stellar payments without internet via 1200/1800 Hz acoustic FSK chirps with Reed-Solomon FEC, shareable WAV audio notes, or a single SMS on Soroban v30.',
   manifest: '/manifest.json',
+  appleWebApp: {
+    capable: true,
+    title: 'Chirplet',
+    statusBarStyle: 'black-translucent',
+  },
+  icons: {
+    icon: [
+      { url: '/icon.svg', type: 'image/svg+xml' },
+      { url: '/pwa/icon-192.png', sizes: '192x192', type: 'image/png' },
+      { url: '/pwa/icon-512.png', sizes: '512x512', type: 'image/png' },
+    ],
+    apple: [{ url: '/pwa/apple-touch-icon.png', sizes: '180x180', type: 'image/png' }],
+  },
   openGraph: {
     title: 'Chirplet · Sound-to-crypto payments on Stellar',
     description:

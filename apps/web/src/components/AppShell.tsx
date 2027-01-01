@@ -7,8 +7,9 @@ import { Button } from "@/components/glaze/ui/button";
 import { Badge } from "@/components/glaze/ui/badge";
 import { SegmentedControl, SegmentedControlItem } from "@/components/glaze/ui/segmented-control";
 import { Status } from "@/components/glaze/ui/status";
-import { Icon, Dark, Light, External } from "@/components/glaze/icon";
+import { Icon, Dark, Download, Light, External } from "@/components/glaze/icon";
 import { ChirpletLogo } from "./ChirpletLogo";
+import { useOfflineServiceWorker, usePwaInstallPrompt } from "./SwRegistrar";
 
 interface AppShellProps {
   vaultContractId?: string;
@@ -19,6 +20,8 @@ export function AppShell({ vaultContractId, children }: AppShellProps) {
   const pathname = usePathname();
   const router = useRouter();
   const [dark, setDark] = useState(true);
+  useOfflineServiceWorker();
+  const { canInstall, promptInstall } = usePwaInstallPrompt();
 
   useEffect(() => {
     const isDark = document.documentElement.getAttribute("data-theme") === "dark";
@@ -83,6 +86,12 @@ export function AppShell({ vaultContractId, children }: AppShellProps) {
           </SegmentedControl>
 
           <div className="flex items-center gap-2">
+            {canInstall && (
+              <Button variant="secondary" size="sm" onClick={() => promptInstall()}>
+                <Icon icon={Download} size={12} />
+                Install app
+              </Button>
+            )}
             <Status status="ok" size="sm" className="hidden sm:inline-flex">
               Testnet v30
             </Status>

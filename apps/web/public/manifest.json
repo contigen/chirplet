@@ -1,18 +1,99 @@
 {
-  "name": "Chirplet",
+  "id": "/phone",
+  "name": "Chirplet — Offline Stellar Payments",
   "short_name": "Chirplet",
-  "description": "Offline acoustic FSK and single-SMS payments on Stellar Protocol 30.",
+  "description": "Sign non-custodial Stellar payments in Airplane Mode and settle over 1200/1800 Hz acoustic FSK chirps with Reed-Solomon FEC or a single 151-character SMS.",
   "start_url": "/phone",
   "scope": "/",
   "display": "standalone",
+  "orientation": "portrait-primary",
   "background_color": "#0b0b0c",
   "theme_color": "#0b0b0c",
+  "categories": ["finance", "utilities"],
   "icons": [
+    {
+      "src": "/pwa/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
     {
       "src": "/icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "purpose": "any"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Offline Phone",
+      "short_name": "Phone",
+      "description": "Sign payments in Airplane Mode and emit acoustic FSK chirps",
+      "url": "/phone",
+      "icons": [{ "src": "/pwa/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Merchant Relay",
+      "short_name": "Relay",
+      "description": "Listen via microphone, drop WAV notes, or relay STL1 SMS",
+      "url": "/relay",
+      "icons": [{ "src": "/pwa/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Judge Studio",
+      "short_name": "Studio",
+      "description": "Split-screen Offline Phone and Merchant Relay",
+      "url": "/studio",
+      "icons": [{ "src": "/pwa/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Claim Audio Note",
+      "short_name": "Claim",
+      "description": "Redeem a shared WAV payment chirp or STL1 link",
+      "url": "/claim",
+      "icons": [{ "src": "/pwa/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ],
+  "screenshots": [
+    {
+      "src": "/pwa/shot-phone-narrow.png",
+      "sizes": "473x1024",
+      "type": "image/png",
+      "form_factor": "narrow",
+      "label": "Offline Phone PWA — sign payments in Airplane Mode and transmit via acoustic chirp or SMS"
+    },
+    {
+      "src": "/pwa/shot-relay-narrow.png",
+      "sizes": "473x1024",
+      "type": "image/png",
+      "form_factor": "narrow",
+      "label": "Merchant Relay — live FSK microphone capture, RS-FEC healing, and kiosk earnings"
+    },
+    {
+      "src": "/pwa/shot-landing-wide.png",
+      "sizes": "1007x900",
+      "type": "image/png",
+      "form_factor": "wide",
+      "label": "Chirplet Overview — non-custodial offline Stellar payments over sound and single SMS"
+    },
+    {
+      "src": "/pwa/shot-studio-wide.png",
+      "sizes": "1024x640",
+      "type": "image/png",
+      "form_factor": "wide",
+      "label": "Interactive Judge Studio — Offline Phone, RS(109,93) self-heal proof, and Two-Way Acoustic ACK"
     }
   ]
 }
