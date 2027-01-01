@@ -1,10 +1,6 @@
-const CACHE_NAME = "chirplet-offline-v5";
+const CACHE_NAME = "chirplet-offline-v6";
 const PRECACHE_URLS = [
   "/phone",
-  "/studio",
-  "/",
-  "/relay",
-  "/claim",
   "/manifest.json",
   "/icon.svg",
   "/pwa/icon-192.png",
@@ -39,6 +35,15 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
+  // Never intercept Next.js App Router RSC / Flight payloads — returning cached HTML crashes client navigation
+  if (
+    request.headers.get("RSC") === "1" ||
+    request.headers.get("Next-Router-Prefetch") === "1" ||
+    url.searchParams.has("_rsc")
+  ) {
+    return;
+  }
+
   // Network-first for /api/* — never cache live Stellar RPC relay responses
   if (url.pathname.startsWith("/api/")) {
     event.respondWith(
@@ -53,9 +58,10 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Cache-first for immutable Next.js static bundles and icons
+  // Cache-first for content-hashed Next.js static chunks & PWA icons
   if (
     url.pathname.startsWith("/_next/static/") ||
+    url.pathname.startsWith("/pwa/") ||
     url.pathname === "/icon.svg" ||
     url.pathname === "/manifest.json"
   ) {
@@ -74,10 +80,11 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Stale-while-revalidate for app shells (/phone, /, /relay, /claim) so hard refresh works in Airplane Mode
-  event.respondWith(
-    caches.match(request).then((cached) => {
-      const networkFetch = fetch(request)
+  // Network-first for HTML page navigations so fresh deploys never serve stale chunk hashes,
+  // with instant offline cache fallback for Airplane Mode hard refreshes
+  if (request.mode === "navigate") {
+    event.respondWith(
+      fetch(request)
         .then((res) => {
           if (res.ok) {
             const copy = res.clone();
@@ -85,9 +92,7 @@ self.addEventListener("fetch", (event) => {
           }
           return res;
         })
-        .catch(() => cached || caches.match("/phone"));
-
-      return cached || networkFetch;
-    })
-  );
+        .catch(() => caches.match(request).then((hit) => hit || caches.match("/phone")))
+    );
+  }
 });
