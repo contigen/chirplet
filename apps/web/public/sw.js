@@ -1,4 +1,4 @@
-const CACHE_NAME = "chirplet-offline-v4";
+const CACHE_NAME = "chirplet-offline-v5";
 const PRECACHE_URLS = [
   "/phone",
   "/studio",
