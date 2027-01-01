@@ -1,6 +1,6 @@
 # Chirplet (`STL1`) — Acoustic & Single-SMS Offline Payments on Stellar
 
-> **Live Demo:** [https://chirplet.vercel.app](https://chirplet.vercel.app) · [Judge Studio](/studio) (`https://chirplet.vercel.app/studio`) · [Offline Phone PWA](https://chirplet.vercel.app/phone) · [Merchant Relay](https://chirplet.vercel.app/relay) · [Claim Audio Note](https://chirplet.vercel.app/claim)
+> **Live Demo:** [https://chirplet.vercel.app](https://chirplet.vercel.app) · [Judge Studio](https://chirplet.vercel.app/studio) · [Offline Phone PWA](https://chirplet.vercel.app/phone) · [Merchant Relay](https://chirplet.vercel.app/relay) · [Claim Audio Note](https://chirplet.vercel.app/claim)
 
 **Chirplet** is a non-custodial offline payment protocol and reference web/CLI application built for **Stellar Protocol 30 (`Bell`)** and **CAP-0084 Muxed Contract Addresses (`W...`)**.
 
