@@ -178,15 +178,31 @@ Verified by a shared cross-language test vector in `contracts/chirplet_vault/src
 - **SDK / CLI:** `soroban-sdk = "30"`, `wasm32v1-none` target, `stellar-cli` v30+.
 - **Storage Schema:** `Admin` & `Token` (`Instance`); `SubAccountKey(u64)`, `Balance(u64)`, `Nonce(u64)` (`Persistent`).
 - **Entrypoints (10):** `initialize`, `register_subaccount`, `deposit_muxed`, `execute_intent`, `execute_batch`, `withdraw`, `get_muxed_address`, `get_balance`, `get_nonce`, `get_pubkey`.
-- **Deployed Testnet V2 Contract IDs:**
-  - Vault (`chirplet_vault`): `CCOPQVRM23C7A5NB2GEBBCBH3BKOGHEZAL5EGXMTCAHUY2RULVAS7K3C`
-  - Token (`CHIRP` SAC): `CBN5PB54DYGBQQBP76I47LPSVHURWGWPLNIISFUKI2V5SBC7RCSXREZW`
-  - Verified `execute_intent` (RS-FEC 4B self-heal): `5d0936a443ab7983af4b67d34c06cd398fdb643aef86c3c5584bcd58965f9222`
-  - Verified `execute_batch` (atomic 2-payment batch): `8afc6f51f6e91e22ed6c9e566f75713f50687ff7f6bff923cb7263fdf020dabf`
+- **Deployed Testnet V2 Contract IDs & Verified Transactions:**
+  - Vault (`chirplet_vault` v2): [`CCOPQVRM23C7A5NB2GEBBCBH3BKOGHEZAL5EGXMTCAHUY2RULVAS7K3C`](https://lab.stellar.org/r/testnet/contract/CCOPQVRM23C7A5NB2GEBBCBH3BKOGHEZAL5EGXMTCAHUY2RULVAS7K3C)
+  - Token (`CHIRP` SAC): [`CBN5PB54DYGBQQBP76I47LPSVHURWGWPLNIISFUKI2V5SBC7RCSXREZW`](https://lab.stellar.org/r/testnet/contract/CBN5PB54DYGBQQBP76I47LPSVHURWGWPLNIISFUKI2V5SBC7RCSXREZW)
+  - Verified `deposit_muxed` (`250.0 CHIRP -> W...`): [`21d175e684babbaeebb2df68e3847538031bf4665a3bda3d4a1073e6684e3750`](https://stellar.expert/explorer/testnet/tx/21d175e684babbaeebb2df68e3847538031bf4665a3bda3d4a1073e6684e3750)
+  - Verified `execute_intent` (RS-FEC 4B self-heal, `12.50 CHIRP`): [`5d0936a443ab7983af4b67d34c06cd398fdb643aef86c3c5584bcd58965f9222`](https://stellar.expert/explorer/testnet/tx/5d0936a443ab7983af4b67d34c06cd398fdb643aef86c3c5584bcd58965f9222)
+  - Verified `execute_batch` (atomic 2-payment batch, `6.00 CHIRP`): [`8afc6f51f6e91e22ed6c9e566f75713f50687ff7f6bff923cb7263fdf020dabf`](https://stellar.expert/explorer/testnet/tx/8afc6f51f6e91e22ed6c9e566f75713f50687ff7f6bff923cb7263fdf020dabf)
 
 ---
 
-## 5. UI & Build Guardrails
+## 5. Honest Disclosure: Live On-Chain vs. Locally Simulated
+
+| Layer | Status | Details |
+| --- | --- | --- |
+| Soroban v30 Vault & `W...` accounting | Live on-chain | Deployed on Stellar Testnet; executes `register_subaccount`, `deposit_muxed`, `execute_intent`, `execute_batch`, and `withdraw`. |
+| Ed25519 signature & canonical digest | Live on-chain | Verified inside Soroban via `env.crypto().ed25519_verify`. |
+| 93B/109B codec, `RS(109,93)` & `CRC-16` | Live | Shared deterministic codec in Rust and TypeScript; heals up to 8 byte errors and rejects uncorrectable packets locally before RPC. |
+| Acoustic FSK modem & 14B acoustic ACK | Live | 44.1 kHz continuous-phase Web Audio FSK, bandpass mic Goertzel + PLL demodulation, `.WAV` export/import, and silent PCM loopback. |
+| Airplane-Mode PWA (`/phone`) | Live | Installable PWA (`manifest.json` + `/sw.js`) caching static assets and `/phone` for offline signing and chirping. |
+| External Freighter/Varial deposits | Live on-chain | `@stellar/varial-sdk` prepares/submits real `changeTrust` + `deposit_muxed` calls on Testnet. |
+| SMS webhook (`/api/relay/sms`) | Live TwiML webhook; carrier SMSC simulated | Accepts Twilio (`Body=`) and Africa's Talking (`text=`) form webhooks and returns TwiML XML. The UI button posts directly to this route without a paid carrier number. |
+| Cellular PSTN voice call | Locally simulated | Acoustic FSK runs over speaker-to-mic air-gap, `.WAV` files, or PCM loopback rather than a live cellular voice trunk. |
+
+---
+
+## 6. UI & Build Guardrails
 
 - **Glaze Design System (`apps/web`):** All UI must strictly use Glaze tokens and components (`apps/web/.agents/skills/glaze/SKILL.md`), bundled local fonts (`Host Grotesk` + `Geist Mono` via `next/font/local`), and pass `(cd apps/web && npx eslint -c glaze.eslint.config.mjs .)` with **0 errors and 0 warnings**.
 - **Service Worker (`apps/web/public/sw.js`):** Never intercept Next.js RSC/prefetch requests (`RSC: 1`, `Next-Router-Prefetch`, `?_rsc=`); keep HTML navigations network-first with offline cache fallback so Vercel deploys never serve stale chunk hashes.
@@ -194,16 +210,24 @@ Verified by a shared cross-language test vector in `contracts/chirplet_vault/src
 
 ---
 
-## 6. How to Run & Verify
+## 7. How to Run & Verify
+
+### Prerequisites
+- **Node.js 20+ & npm 10+** (required for all TypeScript tests, modem benchmark, web build, and web app).
+- **Rust toolchain (`wasm32v1-none` target)** (required for `npm run test:contract` and `npm run build:contract`).
+- **Stellar CLI v30+** (required only to deploy a fresh contract instance via `npm run deploy:testnet` or `npm run demo` without an existing `.env`).
+
+### Verification Commands & Expected Outcomes
 
 ```bash
-npm install                                           # Install workspace dependencies
-npm test                                              # 10 Rust + 14 TypeScript unit tests
-npm run bench:modem                                   # 100-packet FSK vs RS-FEC benchmark (target >= 95%)
-npm run demo                                          # Auto-provisions .env if needed; runs live Testnet RS-heal + ACK + execute_batch
-(cd apps/web && npx eslint -c glaze.eslint.config.mjs .) # Glaze design-system lint (0 errors)
-npm run build                                         # Compile @chirplet/protocol and Next.js production bundle
-npm run dev                                           # Start web UI & API relay at http://localhost:3000
+npm install                                             # Install workspace dependencies
+npm run test:protocol                                   # Expected: 14 pass, 0 fail (Node.js only)
+npm run test:contract                                   # Expected: 10 passed, 0 failed (Rust)
+npm run bench:modem                                     # Expected: RS-FEC 100/100 (100%) vs Raw 80/100 (80%), exit 0
+(cd apps/web && npx eslint -c glaze.eslint.config.mjs .) # Expected: 0 errors, 0 warnings
+npm run build                                           # Expected: @chirplet/protocol + Next.js production build, exit 0
+npm run demo                                            # Auto-provisions .env if needed; live Testnet RS-heal + ACK + execute_batch, exit 0
+npm run dev                                             # Starts web UI & API relay at http://localhost:3000
 ```
 
-Confirm `.env` is gitignored (`git check-ignore .env`) and `.env.example` holds no private keys before pushing.
+Confirm `.env` is gitignored (`git check-ignore .env`) and `.env.example` contains no secrets.
