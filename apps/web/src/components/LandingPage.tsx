@@ -476,9 +476,9 @@ export function LandingPage() {
               ].map((item) => (
                 <div
                   key={item.label}
-                  className="rule-row flex flex-col justify-between gap-3 py-4 sm:flex-row sm:items-center"
+                  className="rule-row flex flex-col items-start justify-between gap-3 py-4 sm:flex-row sm:items-center"
                 >
-                  <div className="flex min-w-0 flex-col gap-0.5">
+                  <div className="flex w-full min-w-0 flex-col gap-0.5 sm:w-auto">
                     <span className="type-label text-text-1">{item.label}</span>
                     <span className="type-caption text-text-2">{item.detail}</span>
                     <span className="mono truncate type-caption text-text-2">{item.value}</span>
@@ -487,7 +487,7 @@ export function LandingPage() {
                     href={item.href}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-pill border border-line-faint bg-paper px-3 py-1.5 type-label-sm text-text-1 transition hover:border-line-control"
+                    className="inline-flex shrink-0 self-start items-center gap-1.5 rounded-pill border border-line-faint bg-paper px-3 py-1.5 type-label-sm text-text-1 transition hover:border-line-control sm:self-center"
                   >
                     {item.cta}
                     <Icon icon={External} size={12} />
