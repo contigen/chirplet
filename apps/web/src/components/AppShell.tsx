@@ -50,11 +50,22 @@ export function AppShell({ vaultContractId, children }: AppShellProps) {
       : "home";
 
   const handleModeChange = (value: string) => {
-    if (value === "studio") router.push("/studio");
-    else if (value === "phone") router.push("/phone");
-    else if (value === "relay") router.push("/relay");
-    else if (value === "claim") router.push("/claim");
-    else router.push("/");
+    const target =
+      value === "studio"
+        ? "/studio"
+        : value === "phone"
+        ? "/phone"
+        : value === "relay"
+        ? "/relay"
+        : value === "claim"
+        ? "/claim"
+        : "/";
+    if (target === pathname) return;
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      window.location.assign(target);
+      return;
+    }
+    router.push(target);
   };
 
   return (
