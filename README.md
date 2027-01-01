@@ -1,5 +1,7 @@
 # Chirplet (`STL1`) — Acoustic & Single-SMS Offline Payments on Stellar
 
+> **Live Demo:** [https://chirplet.vercel.app](https://chirplet.vercel.app) · [Judge Studio](/studio) (`https://chirplet.vercel.app/studio`) · [Offline Phone PWA](https://chirplet.vercel.app/phone) · [Merchant Relay](https://chirplet.vercel.app/relay) · [Claim Audio Note](https://chirplet.vercel.app/claim)
+
 **Chirplet** is a non-custodial offline payment protocol and reference web/CLI application built for **Stellar Protocol 30 (`Bell`)** and **CAP-0084 Muxed Contract Addresses (`W...`)**.
 
 An internet-disconnected sender (**Offline Phone** PWA) signs a compact **93-byte binary payment intent** with an Ed25519 key bound to a 64-bit `mux_id` sub-account inside a single deployed Soroban v30 Vault Contract, wraps it with **Reed-Solomon `RS(109, 93)` forward error correction** (healing up to 8 arbitrary byte errors), and transmits it via either:
@@ -13,7 +15,7 @@ An internet-connected **Relay Terminal** demodulates the audio or receives the S
 
 ## V2 Capabilities
 
-1. **Reed-Solomon FEC (`RS(109, 93)`) over $GF(2^8)$ (`0x11D`):** Zero-dependency TypeScript encoder/decoder (`NSYM = 16`, up to `8` arbitrary byte errors corrected) with backward-compatible framing (`0x5D` vs `0x6D` in FSK, `129` vs `151` chars in `STL1:` SMS) and a 1-click **"Corrupt 4 bytes & self-heal"** proof in the UI.
+1. **Reed-Solomon FEC (`RS(109, 93)`) over GF(2⁸) (`0x11D`):** Zero-dependency TypeScript encoder/decoder (`NSYM = 16`, up to `8` arbitrary byte errors corrected) with backward-compatible framing (`0x5D` vs `0x6D` in FSK, `129` vs `151` chars in `STL1:` SMS) and a 1-click **"Corrupt 4 bytes & self-heal"** proof in the UI.
 2. **Two-Way Acoustic ACK (Closed-Loop Offline Settlement):** After `execute_intent` confirms on Stellar Testnet, `/relay` waits `400 ms` (echo guard) and chirps a 14-byte ACK frame (`0xAC | status | nonce | tx_hash_prefix[8] | crc16`) over `0xAA 0x55 0x0E`. `/phone` automatically listens for 12 seconds and flips the outbox receipt from `Sent (offline)` to **`Settled on Stellar (tx: ...)`** without ever going online.
 3. **Atomic `execute_batch` on Soroban + True Airplane-Mode PWA:** Multiple sequential-nonce offline payments settle atomically in **1 Soroban transaction** via `POST /api/relay/batch` (`execute_batch`), emitting `("chirplet", "batch_settled")`. `/phone` ships with `manifest.json` + `/sw.js` (network-first for `/api/*`, cache-first/SWR for app shell & static assets) so it loads, signs, and chirps after a hard refresh in Airplane Mode.
 4. **Deterministic Modem Stress-Test Benchmark (`npm run bench:modem`):** 100 synthetic FSK packets across 5 degraded acoustic channel profiles comparing Raw CRC-16 vs. `RS(109, 93)` recovery.
@@ -83,6 +85,21 @@ An internet-connected **Relay Terminal** demodulates the audio or receives the S
 - Node.js 20+ and npm 10+
 - Rust toolchain with `wasm32v1-none` target (`rustup target add wasm32v1-none`)
 - Stellar CLI v30+ (`stellar --version`)
+
+### Environment Variables (No Secrets Required to Start)
+
+See [`.env.example`](./.env.example) for the full template. Running `npm run deploy:testnet` (or running `npm run demo` on a fresh clone) automatically generates fresh Testnet keypairs, funds them via Friendbot, deploys the vault and `CHIRP` SAC, and writes `.env` locally (gitignored):
+
+| Variable | Description |
+| --- | --- |
+| `NEXT_PUBLIC_STELLAR_NETWORK` | `TESTNET` |
+| `NEXT_PUBLIC_STELLAR_RPC_URL` | `https://soroban-testnet.stellar.org` |
+| `NEXT_PUBLIC_STELLAR_NETWORK_PASSPHRASE` | `Test SDF Network ; September 2015` |
+| `NEXT_PUBLIC_VAULT_CONTRACT_ID` | Deployed `chirplet_vault` Soroban v30 Contract ID (`C...`) |
+| `NEXT_PUBLIC_TOKEN_CONTRACT_ID` | Deployed `CHIRP` SEP-41 Stellar Asset Contract ID (`C...`) |
+| `RELAYER_SECRET_KEY` | Funded Testnet Relayer secret key (server-side only, never exposed to client) |
+| `DEMO_ALICE_MUX_ID` / `DEMO_ALICE_SECRET_KEY` | Demo shopper sub-account (`1001`) for Testnet studio/CLI |
+| `DEMO_BOB_MUX_ID` / `DEMO_BOB_SECRET_KEY` | Demo merchant sub-account (`2002`) for Testnet studio/CLI |
 
 ### Commands
 
