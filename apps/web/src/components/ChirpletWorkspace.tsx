@@ -45,9 +45,13 @@ interface ChirpletWorkspaceProps {
 }
 
 export function ChirpletWorkspace({ mode }: ChirpletWorkspaceProps) {
-  const [vaultContractId, setVaultContractId] = useState("");
+  const [vaultContractId, setVaultContractId] = useState(
+    () => process.env.NEXT_PUBLIC_VAULT_CONTRACT_ID || ""
+  );
   const [networkPassphrase, setNetworkPassphrase] = useState(
-    "Test SDF Network ; September 2015"
+    () =>
+      process.env.NEXT_PUBLIC_STELLAR_NETWORK_PASSPHRASE ||
+      "Test SDF Network ; September 2015"
   );
   const [relayerPublicKey, setRelayerPublicKey] = useState("");
 
@@ -280,11 +284,15 @@ export function ChirpletWorkspace({ mode }: ChirpletWorkspaceProps) {
     async function bootstrap() {
       try {
         const demoRes = await fetch("/api/account/demo");
+        if (!demoRes.ok) {
+          // Offline (e.g. Airplane Mode SW 503): keep hydrated localStorage snapshot intact
+          return;
+        }
         const demo = await demoRes.json();
         if (cancelled) return;
-        setVaultContractId(demo.vaultContractId || "");
-        setNetworkPassphrase(demo.networkPassphrase || "Test SDF Network ; September 2015");
-        setRelayerPublicKey(demo.relayerPublicKey || "");
+        if (demo.vaultContractId) setVaultContractId(demo.vaultContractId);
+        if (demo.networkPassphrase) setNetworkPassphrase(demo.networkPassphrase);
+        if (demo.relayerPublicKey) setRelayerPublicKey(demo.relayerPublicKey);
 
         const toLoad: Array<{ muxId: string; secretKey: string; label: string }> = [];
         if (demo.vaultContractId && demo.aliceSecretKey) {
