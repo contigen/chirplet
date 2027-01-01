@@ -37,9 +37,18 @@ export async function POST(req: NextRequest) {
       if (!body.signedXdr) {
         return NextResponse.json({ error: "`signedXdr` is required to submit." }, { status: 400 });
       }
+      const dripAmount =
+        body.amountTokens !== undefined
+          ? typeof body.amountTokens === "string"
+            ? Number.parseFloat(body.amountTokens)
+            : body.amountTokens
+          : undefined;
       const result = await submitSignedExternalTx(
         body.signedXdr,
-        body.muxId !== undefined ? BigInt(body.muxId) : undefined
+        body.muxId !== undefined ? BigInt(body.muxId) : undefined,
+        body.fromPublicKey
+          ? { dripToPublicKey: body.fromPublicKey, dripAmountTokens: dripAmount }
+          : {}
       );
       return NextResponse.json({ ok: true, ...result });
     }

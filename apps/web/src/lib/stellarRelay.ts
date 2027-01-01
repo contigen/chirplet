@@ -1,8 +1,10 @@
 import {
   Address,
+  Asset,
   Contract,
   Keypair,
   Networks,
+  Operation,
   StrKey,
   TransactionBuilder,
   nativeToScVal,
@@ -99,11 +101,23 @@ const VAULT_ERROR_MESSAGES: Record<number, string> = {
   14: "Batch must contain at least one payment intent.",
 };
 
-function formatStellarError(err: unknown): Error {
+function formatStellarError(err: unknown, context: "vault" | "deposit" = "vault"): Error {
   const msg = err instanceof Error ? err.message : String(err);
   const match = msg.match(/Error\(Contract,\s*#(\d+)\)/);
   if (match) {
     const code = Number(match[1]);
+    if (context === "deposit") {
+      if (code === 13) {
+        return new Error(
+          "This Stellar account does not have a CHIRP trustline yet. Click Fund from Freighter again to add the CHIRP trustline automatically."
+        );
+      }
+      if (code === 10) {
+        return new Error(
+          "Insufficient CHIRP token balance in the source Stellar account for this deposit."
+        );
+      }
+    }
     if (VAULT_ERROR_MESSAGES[code]) {
       return new Error(`${VAULT_ERROR_MESSAGES[code]} [Contract #${code}]`);
     }
@@ -481,6 +495,27 @@ export async function getRelayerStats() {
   };
 }
 
+export async function getChirpAssetInfo(): Promise<{ code: string; issuer: string }> {
+  const { rpcUrl, networkPassphrase, tokenContractId, relayer } = getRelayEnv();
+  if (!tokenContractId) {
+    throw new Error("NEXT_PUBLIC_TOKEN_CONTRACT_ID is not configured.");
+  }
+  const server = new rpc.Server(rpcUrl);
+  const rawName = await readView<string>(
+    server,
+    relayer.publicKey(),
+    networkPassphrase,
+    tokenContractId,
+    "name",
+    []
+  );
+  const [code, issuer] = String(rawName).split(":");
+  if (!code || !issuer || !StrKey.isValidEd25519PublicKey(issuer)) {
+    throw new Error(`Could not parse CHIRP asset issuer from SAC name: ${rawName}`);
+  }
+  return { code, issuer };
+}
+
 export async function prepareExternalMuxedDeposit(params: {
   fromPublicKey: string;
   muxId: bigint;
@@ -493,13 +528,101 @@ export async function prepareExternalMuxedDeposit(params: {
     throw new Error("Deposit amount must be between 0.01 and 10,000 CHIRP.");
   }
 
-  const { rpcUrl, networkPassphrase, vaultContractId } = getRelayEnv();
+  const { rpcUrl, networkPassphrase, vaultContractId, tokenContractId, relayer } = getRelayEnv();
   const server = new rpc.Server(rpcUrl);
   const muxedAddress = deriveMuxedContractAddress(vaultContractId, params.muxId);
   const amountStroops = BigInt(Math.round(params.amountTokens * 10_000_000));
 
+  // Verify account exists on Testnet and check if it has a CHIRP trustline + sufficient CHIRP
+  let account;
   try {
-    const account = await server.getAccount(params.fromPublicKey);
+    account = await server.getAccount(params.fromPublicKey);
+  } catch {
+    throw new Error(
+      "Your Freighter account is not funded on Stellar Testnet yet. Switch Freighter to Testnet and fund it with Friendbot first."
+    );
+  }
+
+  if (tokenContractId) {
+    let userChirpBalance: bigint | null = null;
+    try {
+      const bal = await readView<bigint | number>(
+        server,
+        relayer.publicKey(),
+        networkPassphrase,
+        tokenContractId,
+        "balance",
+        [new Address(params.fromPublicKey).toScVal()]
+      );
+      userChirpBalance = BigInt(bal);
+    } catch {
+      userChirpBalance = null;
+    }
+
+    // Check Horizon / trustline by simulating a tiny check or building changeTrust if balance is 0
+    // On classic SAC, balance() returns 0 even without a trustline; check Horizon account balances directly
+    let hasTrustline = false;
+    try {
+      const { code, issuer } = await getChirpAssetInfo();
+      const horizonRes = await fetch(
+        `https://horizon-testnet.stellar.org/accounts/${encodeURIComponent(params.fromPublicKey)}`
+      );
+      if (horizonRes.ok) {
+        const acctJson = (await horizonRes.json()) as {
+          balances?: Array<{ asset_code?: string; asset_issuer?: string; balance?: string }>;
+        };
+        const match = acctJson.balances?.find(
+          (b) => b.asset_code === code && b.asset_issuer === issuer
+        );
+        hasTrustline = Boolean(match);
+        if (match?.balance) {
+          userChirpBalance = BigInt(Math.round(Number.parseFloat(match.balance) * 10_000_000));
+        }
+      }
+
+      if (!hasTrustline) {
+        const trustTx = new TransactionBuilder(account, {
+          fee: "100000",
+          networkPassphrase,
+        })
+          .addOperation(Operation.changeTrust({ asset: new Asset(code, issuer) }))
+          .setTimeout(120)
+          .build();
+        return {
+          needsTrustline: true,
+          xdr: trustTx.toXDR(),
+          networkPassphrase,
+          muxedAddress,
+          amountTokens: params.amountTokens.toFixed(2),
+          assetCode: code,
+        };
+      }
+
+      // Account has a trustline! If it needs Testnet CHIRP, drip from the Demo Relayer first
+      if (userChirpBalance !== null && userChirpBalance < amountStroops) {
+        const needed = amountStroops - userChirpBalance;
+        const dripAmount = needed > 1_000_000_000n ? needed : 1_000_000_000n; // at least 100 CHIRP
+        await submitContractCall(
+          server,
+          relayer,
+          networkPassphrase,
+          tokenContractId,
+          "transfer",
+          [
+            new Address(relayer.publicKey()).toScVal(),
+            new Address(params.fromPublicKey).toScVal(),
+            nativeToScVal(dripAmount, { type: "i128" }),
+          ]
+        );
+        // Re-fetch account after drip
+        account = await server.getAccount(params.fromPublicKey);
+      }
+    } catch (e) {
+      throw formatStellarError(e, "deposit");
+    }
+  }
+
+  try {
     const contract = new Contract(vaultContractId);
     const tx = new TransactionBuilder(account, {
       fee: "100000",
@@ -518,18 +641,23 @@ export async function prepareExternalMuxedDeposit(params: {
 
     const prepared = await server.prepareTransaction(tx);
     return {
+      needsTrustline: false,
       xdr: prepared.toXDR(),
       networkPassphrase,
       muxedAddress,
       amountTokens: params.amountTokens.toFixed(2),
     };
   } catch (err) {
-    throw formatStellarError(err);
+    throw formatStellarError(err, "deposit");
   }
 }
 
-export async function submitSignedExternalTx(signedXdr: string, muxId?: bigint) {
-  const { rpcUrl, networkPassphrase } = getRelayEnv();
+export async function submitSignedExternalTx(
+  signedXdr: string,
+  muxId?: bigint,
+  options: { dripToPublicKey?: string; dripAmountTokens?: number } = {}
+) {
+  const { rpcUrl, networkPassphrase, tokenContractId, relayer } = getRelayEnv();
   const server = new rpc.Server(rpcUrl);
 
   try {
@@ -546,6 +674,23 @@ export async function submitSignedExternalTx(signedXdr: string, muxId?: bigint) 
     for (let i = 0; i < 40; i++) {
       const status = await server.getTransaction(sendRes.hash);
       if (status.status === rpc.Api.GetTransactionStatus.SUCCESS) {
+        // If this was a trustline setup tx, drip Testnet CHIRP from Demo Relayer so deposit succeeds immediately
+        if (options.dripToPublicKey && tokenContractId) {
+          const dripTokens = Math.max(100, options.dripAmountTokens ?? 100);
+          const dripStroops = BigInt(Math.round(dripTokens * 10_000_000));
+          await submitContractCall(
+            server,
+            relayer,
+            networkPassphrase,
+            tokenContractId,
+            "transfer",
+            [
+              new Address(relayer.publicKey()).toScVal(),
+              new Address(options.dripToPublicKey).toScVal(),
+              nativeToScVal(dripStroops, { type: "i128" }),
+            ]
+          );
+        }
         const account = muxId !== undefined ? await getSubAccountState(muxId) : null;
         return {
           txHash: sendRes.hash,
@@ -560,6 +705,6 @@ export async function submitSignedExternalTx(signedXdr: string, muxId?: bigint) 
     }
     throw new Error(`Timed out confirming Freighter transaction ${sendRes.hash}`);
   } catch (err) {
-    throw formatStellarError(err);
+    throw formatStellarError(err, "deposit");
   }
 }

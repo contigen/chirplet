@@ -517,19 +517,58 @@ export function OfflinePhonePane({
     try {
       const userAddress = await connectFreighterWallet();
       setFreighterAddress(userAddress);
+      const amtNum = Number.parseFloat(depositAmount);
 
-      const prepRes = await fetch("/api/account/deposit/freighter", {
+      let prepRes = await fetch("/api/account/deposit/freighter", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "prepare",
           fromPublicKey: userAddress,
           muxId: wallet.muxId,
-          amountTokens: Number.parseFloat(depositAmount),
+          amountTokens: amtNum,
         }),
       });
-      const prep = await prepRes.json();
+      let prep = await prepRes.json();
       if (!prepRes.ok) throw new Error(prep.error || "Could not prepare Freighter deposit");
+
+      // Step 1 (one-time per Testnet wallet): add CHIRP trustline and drip Testnet CHIRP
+      if (prep.needsTrustline) {
+        setStatusMsg("Step 1/2: Approve CHIRP trustline in Freighter (auto-funds Testnet CHIRP)...");
+        const signedTrustXdr = await signWithFreighter(
+          prep.xdr,
+          prep.networkPassphrase || networkPassphrase,
+          userAddress
+        );
+        const trustSubRes = await fetch("/api/account/deposit/freighter", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "submit",
+            signedXdr: signedTrustXdr,
+            fromPublicKey: userAddress,
+            amountTokens: amtNum,
+          }),
+        });
+        const trustSub = await trustSubRes.json();
+        if (!trustSubRes.ok) {
+          throw new Error(trustSub.error || "Could not add CHIRP trustline");
+        }
+
+        setStatusMsg("Step 2/2: Approve deposit_muxed to W... address in Freighter...");
+        prepRes = await fetch("/api/account/deposit/freighter", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "prepare",
+            fromPublicKey: userAddress,
+            muxId: wallet.muxId,
+            amountTokens: amtNum,
+          }),
+        });
+        prep = await prepRes.json();
+        if (!prepRes.ok) throw new Error(prep.error || "Could not prepare Freighter deposit");
+      }
 
       const signedXdr = await signWithFreighter(
         prep.xdr,
@@ -549,6 +588,7 @@ export function OfflinePhonePane({
       const sub = await subRes.json();
       if (!subRes.ok) throw new Error(sub.error || "Freighter deposit failed on-chain");
 
+      setStatusMsg(null);
       setDepositResult({ txHash: sub.txHash, explorerUrl: sub.explorerUrl });
       await onRefreshAccount(wallet.muxId);
     } catch (err) {
@@ -1235,6 +1275,19 @@ export function OfflinePhonePane({
                     ))}
                   </ChipGroup>
                 </Field>
+
+                {statusMsg && (
+                  <Alert status="neutral">
+                    <AlertDescription>{statusMsg}</AlertDescription>
+                  </Alert>
+                )}
+
+                {errorMsg && (
+                  <Alert status="fail">
+                    <AlertTitle>Deposit error</AlertTitle>
+                    <AlertDescription>{errorMsg}</AlertDescription>
+                  </Alert>
+                )}
 
                 {depositResult && (
                   <Alert status="ok">
