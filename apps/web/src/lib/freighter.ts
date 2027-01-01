@@ -4,7 +4,7 @@ import {
   isConnected,
   requestAccess,
   signTransaction,
-} from "@stellar/freighter-api";
+} from "@stellar/varial-sdk";
 
 export async function connectFreighterWallet(): Promise<string> {
   const conn = await isConnected();
