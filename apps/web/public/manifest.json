@@ -1,6 +1,6 @@
 {
   "id": "/phone",
-  "name": "Chirplet — Offline Stellar Payments",
+  "name": "Chirplet",
   "short_name": "Chirplet",
   "description": "Sign non-custodial Stellar payments in Airplane Mode and settle over 1200/1800 Hz acoustic FSK chirps with Reed-Solomon FEC or a single 151-character SMS.",
   "start_url": "/phone",
