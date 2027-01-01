@@ -56,32 +56,78 @@ export function deriveMuxedContractAddress(contractId: string, muxId: bigint): s
   return StrKey.encodeMuxedContract(buf);
 }
 
+const SUBACCOUNT_CACHE_TTL_MS = 4000;
+const subAccountCache = new Map<
+  string,
+  { expiresAt: number; data: Awaited<ReturnType<typeof fetchSubAccountStateUncached>> }
+>();
+const subAccountInflight = new Map<
+  string,
+  Promise<Awaited<ReturnType<typeof fetchSubAccountStateUncached>>>
+>();
+let relayerStatsCache: {
+  expiresAt: number;
+  data: Awaited<ReturnType<typeof fetchRelayerStatsUncached>>;
+} | null = null;
+let relayerStatsInflight: Promise<
+  Awaited<ReturnType<typeof fetchRelayerStatsUncached>>
+> | null = null;
+
+function invalidateReadCaches(muxId?: bigint) {
+  relayerStatsCache = null;
+  if (muxId !== undefined) {
+    subAccountCache.delete(muxId.toString());
+  } else {
+    subAccountCache.clear();
+  }
+}
+
 async function readView<T>(
   server: rpc.Server,
-  sourcePubKey: string,
+  sourceAccountOrPubKey: string | Awaited<ReturnType<rpc.Server["getAccount"]>>,
   networkPassphrase: string,
   contractId: string,
   method: string,
   args: xdr.ScVal[]
 ): Promise<T> {
-  const account = await server.getAccount(sourcePubKey);
-  const contract = new Contract(contractId);
-  const tx = new TransactionBuilder(account, {
-    fee: "100",
-    networkPassphrase,
-  })
-    .addOperation(contract.call(method, ...args))
-    .setTimeout(30)
-    .build();
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const account =
+        typeof sourceAccountOrPubKey === "string"
+          ? await server.getAccount(sourceAccountOrPubKey)
+          : sourceAccountOrPubKey;
+      const contract = new Contract(contractId);
+      const tx = new TransactionBuilder(account, {
+        fee: "100",
+        networkPassphrase,
+      })
+        .addOperation(contract.call(method, ...args))
+        .setTimeout(30)
+        .build();
 
-  const sim = await server.simulateTransaction(tx);
-  if (rpc.Api.isSimulationError(sim)) {
-    throw new Error(`Simulation failed (${method}): ${sim.error}`);
+      const sim = await server.simulateTransaction(tx);
+      if (rpc.Api.isSimulationError(sim)) {
+        throw new Error(`Simulation failed (${method}): ${sim.error}`);
+      }
+      if (!sim.result) {
+        throw new Error(`Empty simulation result (${method})`);
+      }
+      return scValToNative(sim.result.retval) as T;
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      const retryable =
+        msg.includes("-32004") ||
+        msg.includes("preflight queue full") ||
+        msg.includes("429") ||
+        msg.includes("503") ||
+        msg.includes("fetch failed");
+      if (!retryable || attempt === 3) throw err;
+      await new Promise((r) => setTimeout(r, 350 * attempt));
+    }
   }
-  if (!sim.result) {
-    throw new Error(`Empty simulation result (${method})`);
-  }
-  return scValToNative(sim.result.retval) as T;
+  throw lastErr;
 }
 
 const VAULT_ERROR_MESSAGES: Record<number, string> = {
@@ -170,15 +216,20 @@ async function submitContractCall(
   }
 }
 
-export async function getSubAccountState(muxId: bigint) {
+async function fetchSubAccountStateUncached(muxId: bigint) {
   const { rpcUrl, networkPassphrase, vaultContractId, relayer } = getRelayEnv();
   const server = new rpc.Server(rpcUrl);
 
-  const [latestLedger, balRaw, nonceRaw, pubkeyRaw] = await Promise.all([
+  // Fetch relayer account & latest ledger once (instead of 3 redundant getAccount RPC calls)
+  const [relayerAccount, latestLedger] = await Promise.all([
+    server.getAccount(relayer.publicKey()),
     server.getLatestLedger(),
+  ]);
+
+  const [balRaw, nonceRaw, pubkeyRaw] = await Promise.all([
     readView<bigint | number>(
       server,
-      relayer.publicKey(),
+      relayerAccount,
       networkPassphrase,
       vaultContractId,
       "get_balance",
@@ -186,7 +237,7 @@ export async function getSubAccountState(muxId: bigint) {
     ),
     readView<number | bigint>(
       server,
-      relayer.publicKey(),
+      relayerAccount,
       networkPassphrase,
       vaultContractId,
       "get_nonce",
@@ -194,7 +245,7 @@ export async function getSubAccountState(muxId: bigint) {
     ),
     readView<Uint8Array | Buffer | null | undefined>(
       server,
-      relayer.publicKey(),
+      relayerAccount,
       networkPassphrase,
       vaultContractId,
       "get_pubkey",
@@ -216,6 +267,32 @@ export async function getSubAccountState(muxId: bigint) {
     latestLedger: latestLedger.sequence,
     vaultContractId,
   };
+}
+
+export async function getSubAccountState(muxId: bigint, opts: { fresh?: boolean } = {}) {
+  const key = muxId.toString();
+  const now = Date.now();
+  if (!opts.fresh) {
+    const cached = subAccountCache.get(key);
+    if (cached && cached.expiresAt > now) {
+      return cached.data;
+    }
+    const existing = subAccountInflight.get(key);
+    if (existing) {
+      return existing;
+    }
+  }
+
+  const req = fetchSubAccountStateUncached(muxId)
+    .then((data) => {
+      subAccountCache.set(key, { data, expiresAt: Date.now() + SUBACCOUNT_CACHE_TTL_MS });
+      return data;
+    })
+    .finally(() => {
+      subAccountInflight.delete(key);
+    });
+  subAccountInflight.set(key, req);
+  return req;
 }
 
 export async function registerSubAccountOnChain(
@@ -262,7 +339,8 @@ export async function registerSubAccountOnChain(
     }
   }
 
-  const state = await getSubAccountState(muxId);
+  invalidateReadCaches(muxId);
+  const state = await getSubAccountState(muxId, { fresh: true });
   return {
     registerTxHash,
     depositTxHash,
@@ -291,9 +369,10 @@ export async function submitIntentPacket(rawPacket: Uint8Array) {
     ]
   );
 
+  invalidateReadCaches();
   const [senderState, recipientState] = await Promise.all([
-    getSubAccountState(decoded.header.senderMuxId),
-    getSubAccountState(decoded.header.recipientMuxId),
+    getSubAccountState(decoded.header.senderMuxId, { fresh: true }),
+    getSubAccountState(decoded.header.recipientMuxId, { fresh: true }),
   ]);
 
   return {
@@ -357,8 +436,11 @@ export async function submitBatchPackets(rawPackets: Uint8Array[]) {
     totalUnits += d.header.amountUnits;
   }
 
+  invalidateReadCaches();
   const accountEntries = await Promise.all(
-    Array.from(affectedMuxIds).map(async (id) => [id, await getSubAccountState(BigInt(id))] as const)
+    Array.from(affectedMuxIds).map(
+      async (id) => [id, await getSubAccountState(BigInt(id), { fresh: true })] as const
+    )
   );
   const accountsByMuxId = Object.fromEntries(accountEntries);
 
@@ -410,7 +492,8 @@ export async function depositToMuxedAccount(muxId: bigint, amountTokens: number)
     ]
   );
 
-  const account = await getSubAccountState(muxId);
+  invalidateReadCaches(muxId);
+  const account = await getSubAccountState(muxId, { fresh: true });
   return {
     txHash,
     explorerUrl: `https://stellar.expert/explorer/testnet/tx/${txHash}`,
@@ -454,7 +537,8 @@ export async function withdrawFromSubAccount(params: {
     ]
   );
 
-  const account = await getSubAccountState(params.muxId);
+  invalidateReadCaches(params.muxId);
+  const account = await getSubAccountState(params.muxId, { fresh: true });
   return {
     txHash,
     explorerUrl: `https://stellar.expert/explorer/testnet/tx/${txHash}`,
@@ -464,7 +548,7 @@ export async function withdrawFromSubAccount(params: {
   };
 }
 
-export async function getRelayerStats() {
+async function fetchRelayerStatsUncached() {
   const { rpcUrl, networkPassphrase, vaultContractId, tokenContractId, relayer } = getRelayEnv();
   const server = new rpc.Server(rpcUrl);
 
@@ -493,6 +577,26 @@ export async function getRelayerStats() {
     balanceStroops: balanceStroops.toString(),
     balanceTokens: stroopsToTokens(balanceStroops),
   };
+}
+
+export async function getRelayerStats() {
+  const now = Date.now();
+  if (relayerStatsCache && relayerStatsCache.expiresAt > now) {
+    return relayerStatsCache.data;
+  }
+  if (relayerStatsInflight) {
+    return relayerStatsInflight;
+  }
+  const req = fetchRelayerStatsUncached()
+    .then((data) => {
+      relayerStatsCache = { data, expiresAt: Date.now() + SUBACCOUNT_CACHE_TTL_MS };
+      return data;
+    })
+    .finally(() => {
+      relayerStatsInflight = null;
+    });
+  relayerStatsInflight = req;
+  return req;
 }
 
 export async function getChirpAssetInfo(): Promise<{ code: string; issuer: string }> {
@@ -691,7 +795,8 @@ export async function submitSignedExternalTx(
             ]
           );
         }
-        const account = muxId !== undefined ? await getSubAccountState(muxId) : null;
+        invalidateReadCaches(muxId);
+        const account = muxId !== undefined ? await getSubAccountState(muxId, { fresh: true }) : null;
         return {
           txHash: sendRes.hash,
           explorerUrl: `https://stellar.expert/explorer/testnet/tx/${sendRes.hash}`,

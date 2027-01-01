@@ -260,7 +260,7 @@ export function ChirpletWorkspace({ mode }: ChirpletWorkspaceProps) {
       if (document.visibilityState === "visible") {
         refreshAllAccounts();
       }
-    }, 8000);
+    }, 20_000);
 
     window.addEventListener("focus", onFocusOrVisible);
     document.addEventListener("visibilitychange", onFocusOrVisible);
@@ -327,8 +327,10 @@ export function ChirpletWorkspace({ mode }: ChirpletWorkspaceProps) {
         );
         if (!cancelled) {
           const valid = loaded.filter((x): x is OfflineWalletIdentity => x !== null);
-          setAccounts(valid);
-          if (valid[0]) setActiveMuxId(valid[0].muxId);
+          if (valid.length > 0) {
+            setAccounts(valid);
+            setActiveMuxId((prev) => (valid.some((a) => a.muxId === prev) ? prev : valid[0].muxId));
+          }
           refreshRelayerStats();
         }
       } catch (e) {
