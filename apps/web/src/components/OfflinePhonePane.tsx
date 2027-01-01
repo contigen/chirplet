@@ -236,7 +236,8 @@ export function OfflinePhonePane({
 
   useEffect(() => {
     setSmsString("");
-  }, [wallet?.nonce, wallet?.muxId]);
+    setLastSignedPacket(null);
+  }, [wallet?.nonce, wallet?.muxId, amount, recipientMuxId, encodingMode]);
 
   const walletOutbox = outbox.filter((o) => o.senderMuxId === wallet?.muxId);
   const pendingOutbox = walletOutbox.filter((o) => o.status !== "settled_ack");
@@ -1048,8 +1049,9 @@ export function OfflinePhonePane({
                   placeholder="G..."
                 />
                 <FieldDescription>
-                  Signs OP_WITHDRAW (0x12) with your Ed25519 key to exit to any Stellar G address
-                  holding a CHIRP trustline.
+                  Pre-filled with the funded Testnet relayer address (already holds a CHIRP
+                  trustline) for 1-click testing, or enter/connect any Stellar G address holding a
+                  CHIRP trustline.
                 </FieldDescription>
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   <Button
@@ -1116,7 +1118,7 @@ export function OfflinePhonePane({
                 : `Next nonce ${nextAvailableNonce()}`
               : activeTab === "outbox"
               ? `${pendingOutbox.length} pending · 1 tx`
-              : "Vault exit"}
+              : `OP_WITHDRAW · Nonce ${wallet ? wallet.nonce + 1 : 1}`}
           </CardMeta>
 
           {activeTab === "pay" && (

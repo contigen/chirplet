@@ -186,18 +186,94 @@ export function ChirpletWorkspace({ mode }: ChirpletWorkspaceProps) {
     []
   );
 
+  const accountsRef = useRef<OfflineWalletIdentity[]>([]);
+  useEffect(() => {
+    accountsRef.current = accounts;
+  }, [accounts]);
+
+  const refreshAllAccounts = useCallback(async () => {
+    const current = accountsRef.current;
+    if (current.length === 0) return;
+    if (typeof navigator !== "undefined" && !navigator.onLine) return;
+    const updated = await Promise.all(
+      current.map((acct) =>
+        fetchAccountState(acct.muxId, acct.secretKey, acct.label).catch(() => acct)
+      )
+    );
+    setAccounts(updated);
+    refreshRelayerStats();
+  }, [fetchAccountState, refreshRelayerStats]);
+
+  const notifyCrossTabSync = useCallback(() => {
+    try {
+      if (typeof BroadcastChannel !== "undefined") {
+        const bc = new BroadcastChannel("chirplet_sync");
+        bc.postMessage({ type: "balances_updated", at: Date.now() });
+        bc.close();
+      }
+      window.localStorage.setItem("chirplet_last_sync", String(Date.now()));
+    } catch {
+      // ignore in restricted contexts
+    }
+  }, []);
+
   const refreshAccount = useCallback(
     async (muxId: string) => {
-      const existing = accounts.find((a) => a.muxId === muxId);
+      const existing = accountsRef.current.find((a) => a.muxId === muxId);
       const updated = await fetchAccountState(
         muxId,
         existing?.secretKey || "",
         existing?.label || `Wallet ${muxId}`
       );
       setAccounts((prev) => prev.map((a) => (a.muxId === muxId ? updated : a)));
+      refreshRelayerStats();
+      notifyCrossTabSync();
     },
-    [accounts, fetchAccountState]
+    [fetchAccountState, refreshRelayerStats, notifyCrossTabSync]
   );
+
+  // Automatic background balance & nonce sync (every 8s when visible + instant cross-tab sync)
+  useEffect(() => {
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === "visible") {
+        refreshAllAccounts();
+      }
+    };
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === "chirplet_last_sync") {
+        refreshAllAccounts();
+      }
+    };
+    let bc: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== "undefined") {
+        bc = new BroadcastChannel("chirplet_sync");
+        bc.onmessage = () => {
+          refreshAllAccounts();
+        };
+      }
+    } catch {
+      bc = null;
+    }
+
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        refreshAllAccounts();
+      }
+    }, 8000);
+
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
+    window.addEventListener("storage", onStorage);
+
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
+      window.removeEventListener("storage", onStorage);
+      bc?.close();
+    };
+  }, [refreshAllAccounts]);
 
   useEffect(() => {
     let cancelled = false;
@@ -424,6 +500,7 @@ export function ChirpletWorkspace({ mode }: ChirpletWorkspaceProps) {
 
     setSessionSettledIntents((n) => n + 1);
     refreshRelayerStats();
+    notifyCrossTabSync();
     triggerPostSettlementAck(data.packet.nonce, data.txHash);
   };
 
@@ -610,6 +687,7 @@ export function ChirpletWorkspace({ mode }: ChirpletWorkspaceProps) {
       ]);
       setSessionSettledIntents((n) => n + sorted.length);
       refreshRelayerStats();
+      notifyCrossTabSync();
       setPipelineStage("settled");
       setRelayLog(
         `Atomically settled ${sorted.length} payments (${totalBatchTokens} CHIRP total) in 1 Soroban tx.`
